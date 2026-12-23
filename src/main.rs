@@ -37,7 +37,7 @@ async fn main() -> Result<(), PwpError> {
 
     let settings: PwpSettings = config::Config::builder()
         .add_source(config::File::with_name("pwp.toml"))
-        .add_source(config::Environment::with_prefix("PWP"))
+        .add_source(environment_source())
         .build()
         .map_err(Arc::new)
         .map_err(PwpError::Config)?
@@ -80,16 +80,6 @@ async fn main() -> Result<(), PwpError> {
                 None
             };
 
-        let proxy_target_client_connect_timeout = settings
-            .client
-            .proxy_client_connect_timeout_ms
-            .map(Duration::from_millis);
-
-        let proxy_target_client_timeout = settings
-            .client
-            .proxy_client_timeout_ms
-            .map(Duration::from_millis);
-
         let mut proxy_target_client_builder = Client::builder();
 
         if let Some(client_config) = proxy_target_client_config {
@@ -97,14 +87,17 @@ async fn main() -> Result<(), PwpError> {
                 proxy_target_client_builder.use_preconfigured_tls(client_config);
         }
 
-        if let Some(proxy_target_client_connect_timeout) = proxy_target_client_connect_timeout {
-            proxy_target_client_builder =
-                proxy_target_client_builder.connect_timeout(proxy_target_client_connect_timeout);
+        // A timeout of 0 means "no timeout", so only apply non-zero values.
+        if settings.client.proxy_client_connect_timeout_ms > 0 {
+            proxy_target_client_builder = proxy_target_client_builder.connect_timeout(
+                Duration::from_millis(settings.client.proxy_client_connect_timeout_ms),
+            );
         }
 
-        if let Some(proxy_target_client_timeout) = proxy_target_client_timeout {
-            proxy_target_client_builder =
-                proxy_target_client_builder.timeout(proxy_target_client_timeout);
+        if settings.client.proxy_client_timeout_ms > 0 {
+            proxy_target_client_builder = proxy_target_client_builder.timeout(
+                Duration::from_millis(settings.client.proxy_client_timeout_ms),
+            );
         }
 
         proxy_target_client_builder
@@ -174,4 +167,18 @@ fn load_root_certificate_store(path: &PathBuf) -> Result<RootCertStore, PwpError
     root_certificate_store.add_parsable_certificates(root_certificates.into_iter());
 
     Ok(root_certificate_store)
+}
+
+/// Builds the environment variable override source for the configuration.
+///
+/// Variables prefixed with `PWP` override values from the configuration
+/// file. Double underscores (`__`) separate nested configuration sections,
+/// and underscores within a segment are converted to kebab-case to match
+/// serde's `rename_all = "kebab-case"`. For example, `PWP_SERVER__LISTEN_PORT`
+/// overrides `server.listen-port`.
+fn environment_source() -> config::Environment {
+    config::Environment::with_prefix("PWP")
+        .separator("__")
+        .prefix_separator("_")
+        .convert_case(config::Case::Kebab)
 }

@@ -51,19 +51,24 @@ pub struct PwpClientSettings {
     #[serde(default)]
     pub tls_root_certificate_path: Option<PathBuf>,
 
-    #[serde(default)]
-    pub proxy_client_connect_timeout_ms: Option<u64>,
+    /// Connection (TCP connect phase) timeout in milliseconds for proxied
+    /// requests. 0 means no timeout.
+    #[serde(default = "default_proxy_client_connect_timeout_ms")]
+    pub proxy_client_connect_timeout_ms: u64,
 
-    #[serde(default)]
-    pub proxy_client_timeout_ms: Option<u64>,
+    /// Total request timeout in milliseconds for proxied requests, measured
+    /// from when the request starts connecting until the response body has
+    /// finished. 0 means no timeout.
+    #[serde(default = "default_proxy_client_timeout_ms")]
+    pub proxy_client_timeout_ms: u64,
 }
 
 impl Default for PwpClientSettings {
     fn default() -> Self {
         Self {
             tls_root_certificate_path: None,
-            proxy_client_connect_timeout_ms: None,
-            proxy_client_timeout_ms: None,
+            proxy_client_connect_timeout_ms: default_proxy_client_connect_timeout_ms(),
+            proxy_client_timeout_ms: default_proxy_client_timeout_ms(),
         }
     }
 }
@@ -74,6 +79,14 @@ fn default_listen_address() -> String {
 
 fn default_listen_port() -> u16 {
     8080
+}
+
+fn default_proxy_client_connect_timeout_ms() -> u64 {
+    5000
+}
+
+fn default_proxy_client_timeout_ms() -> u64 {
+    300_000
 }
 
 #[cfg(test)]
@@ -112,6 +125,8 @@ mod tests {
         assert_that!(settings.server.listen_address, eq("0.0.0.0"));
         assert_that!(settings.server.listen_port, eq(8080));
         assert_that!(settings.client.tls_root_certificate_path, none());
+        assert_that!(settings.client.proxy_client_connect_timeout_ms, eq(5000));
+        assert_that!(settings.client.proxy_client_timeout_ms, eq(300_000));
 
         let manager = &settings.manager;
         assert_that!(manager.trusted_proxy_addresses, none());
@@ -181,6 +196,47 @@ mod tests {
         assert_that!(target.should_proxy, is_false());
         assert_that!(target.preserve_host_header, is_true());
         assert_that!(target.default_url.as_deref(), eq(Some("https://vm1")));
+    }
+
+    #[gtest]
+    fn parses_proxy_client_timeout_overrides() {
+        let toml = MINIMAL.replace(
+            "[manager]",
+            "[client]\nproxy-client-connect-timeout-ms = 0\nproxy-client-timeout-ms = 42\n\n[manager]",
+        );
+        let settings = parse(&toml).unwrap();
+
+        assert_that!(settings.client.proxy_client_connect_timeout_ms, eq(0));
+        assert_that!(settings.client.proxy_client_timeout_ms, eq(42));
+    }
+
+    #[gtest]
+    fn parses_environment_variable_overrides() {
+        unsafe {
+            std::env::set_var("PWP_SERVER__LISTEN_PORT", "9999");
+            std::env::set_var("PWP_MANAGER__MAX_IDLE_SECS", "42");
+            std::env::set_var("PWP_PROXMOX__TOKEN_SECRET", "envsecret");
+        }
+
+        let settings: PwpSettings = Config::builder()
+            .add_source(config::File::from_str(MINIMAL, FileFormat::Toml))
+            .add_source(crate::environment_source())
+            .build()
+            .unwrap()
+            .try_deserialize()
+            .unwrap();
+
+        assert_that!(settings.server.listen_port, eq(9999));
+        assert_that!(settings.manager.max_idle_secs, eq(42));
+        assert_that!(settings.proxmox.token_secret, eq("envsecret"));
+        // Settings without an environment override keep their file values
+        assert_that!(settings.server.listen_address, eq("0.0.0.0"));
+
+        unsafe {
+            std::env::remove_var("PWP_SERVER__LISTEN_PORT");
+            std::env::remove_var("PWP_MANAGER__MAX_IDLE_SECS");
+            std::env::remove_var("PWP_PROXMOX__TOKEN_SECRET");
+        }
     }
 
     #[gtest]
