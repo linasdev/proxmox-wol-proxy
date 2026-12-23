@@ -1,0 +1,13 @@
+# Keep secrets out of the image; pwp.toml is mounted at runtime instead
+pwp.toml
+
+# Build artifacts
+target
+debug
+**/mutants.out*/
+*.pdb
+
+# VCS and IDE files
+.git
+.gitignore
+.idea
