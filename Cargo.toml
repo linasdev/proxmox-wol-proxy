@@ -17,7 +17,6 @@ sha2 = "0.11.0"
 hex = "0.4.3"
 futures-util = "0.3.33"
 serde_json = "1.0.151"
-rustls-pemfile = "2.2.0"
 tokio-util = "0.7.19"
 http-body-util = "0.1.5"
 axum = {version="0.8.9", features = ["macros"]}
@@ -47,6 +46,10 @@ features = ["aws-lc-rs"]
 version = "0.103.14"
 default-features = false
 features = ["aws-lc-rs"]
+
+[dependencies.rustls-pki-types]
+version = "1.16"
+features = ["std"]
 
 [dependencies.jiff]
 version = "1.1.1"

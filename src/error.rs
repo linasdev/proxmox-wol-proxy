@@ -32,6 +32,7 @@ pub enum PwpError {
     InvalidTrustedProxyAddress(AddrParseError),
     InvalidCertificateFingerprint(hex::FromHexError),
     FailedToConfigureTlsClient(Arc<rustls::Error>),
+    FailedToLoadRootCertificates(Arc<rustls_pki_types::pem::Error>),
     ProxmoxVmStartTimedOut(Option<PwpActiveVm>),
     InvalidProxmoxAuthorizationHeader,
     IncompleteServerTlsDetails,
@@ -98,6 +99,9 @@ impl Display for PwpError {
             PwpError::FailedToConfigureTlsClient(error) => {
                 write!(fmt, "Failed to configure TLS client: {error}")
             }
+            PwpError::FailedToLoadRootCertificates(error) => {
+                write!(fmt, "Failed to load root certificates: {error}")
+            }
             PwpError::ProxmoxVmStartTimedOut(_) => write!(fmt, "Proxmox VM start timed out"),
             PwpError::InvalidProxmoxAuthorizationHeader => {
                 write!(fmt, "Invalid Proxmox authorization header")
@@ -125,6 +129,12 @@ impl From<io::Error> for PwpError {
 impl From<serde_json::Error> for PwpError {
     fn from(error: serde_json::Error) -> Self {
         PwpError::SerdeJson(Arc::new(error))
+    }
+}
+
+impl From<rustls_pki_types::pem::Error> for PwpError {
+    fn from(error: rustls_pki_types::pem::Error) -> Self {
+        PwpError::FailedToLoadRootCertificates(Arc::new(error))
     }
 }
 

@@ -6,6 +6,7 @@ use axum_server::tls_rustls::RustlsConfig;
 use log::info;
 use reqwest::Client;
 use rustls::{ClientConfig, RootCertStore};
+use rustls_pki_types::{CertificateDer, pem::PemObject};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::str::FromStr;
@@ -162,10 +163,7 @@ async fn main() -> Result<(), PwpError> {
 }
 
 fn load_root_certificate_store(path: &PathBuf) -> Result<RootCertStore, PwpError> {
-    let file = std::fs::File::open(path)?;
-    let mut buffer_reader = std::io::BufReader::new(file);
-    let root_certificates =
-        rustls_pemfile::certs(&mut buffer_reader).collect::<Result<Vec<_>, _>>()?;
+    let root_certificates = CertificateDer::pem_file_iter(path)?.collect::<Result<Vec<_>, _>>()?;
 
     let mut root_certificate_store = RootCertStore::empty();
     root_certificate_store.add_parsable_certificates(root_certificates);
