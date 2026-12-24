@@ -24,6 +24,5 @@ COPY --from=builder /build/target/release/proxmox-wol-proxy /usr/local/bin/proxm
 USER pwp
 WORKDIR /app
 ENV RUST_LOG=info
-EXPOSE 8080
 
 ENTRYPOINT ["proxmox-wol-proxy"]
