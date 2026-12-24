@@ -1,0 +1,330 @@
+name: Pipeline
+
+# Single pipeline with strict stage ordering:
+#
+#   checks (lint, test, analyze, audit, deny)
+#     -> publish (Docker image to GHCR, scanned with Trivy)
+#       -> release (manual dispatch only)
+#
+# Each stage only runs if every job of the previous stage succeeded:
+#   - push to master/develop: runs the checks, then publishes the image
+#     (version tag on master, rolling `dev` tag on develop).
+#   - pull_request: runs the checks only.
+#   - workflow_dispatch (run it on develop): runs the full chain — checks,
+#     then publishes the version-tagged image, then releases: merges develop
+#     into master, tags, creates the GitHub Release, and bumps the version on
+#     develop. Because the image is published *before* the release job runs,
+#     a release can never happen without a fresh, scanned image of the exact
+#     code being released.
+#
+# Note: pushes made with the workflow's GITHUB_TOKEN do not trigger workflow
+# runs on their own, so the release's merge/bump pushes do not start extra
+# pipeline runs — the version-tagged image was already published earlier in
+# the same dispatch run.
+
+on:
+  push:
+    branches: [master, develop]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Version bump type for the next develop iteration
+        required: true
+        default: patch
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && 'release' || github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}
+
+jobs:
+  # --------------------------------------------------------------- checks --
+  lint:
+    name: Lint (rustfmt + clippy)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache cargo build
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+  test:
+    name: Build & test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo build
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        run: cargo build --locked
+
+      - name: Test
+        run: cargo test --locked
+
+  analyze:
+    name: CodeQL analysis
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
+      security-events: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v4
+        with:
+          # Rust is analyzed without a full build (build mode "none");
+          # rustup + cargo are preinstalled on GitHub-hosted runners.
+          languages: rust
+          build-mode: none
+
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@v4
+
+  audit:
+    name: cargo audit (dependency vulnerabilities)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install cargo-audit
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+
+      - name: Run cargo audit
+        run: cargo audit
+
+  deny:
+    name: cargo deny (licenses, bans, sources)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+
+      - name: Run cargo deny
+        run: cargo deny check
+
+  # -------------------------------------------------------------- publish --
+  publish:
+    name: Build & push Docker image
+    needs: [lint, test, analyze, audit, deny]
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Read crate version
+        id: version
+        run: |
+          version="$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to the Container registry
+        uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Ensure the branch is publishable
+        run: |
+          case "${{ github.ref }}" in
+            refs/heads/master|refs/heads/develop) exit 0 ;;
+          esac
+          echo "::error::Publish only tags master (version) and develop (dev); refusing to run on ${{ github.ref }}"
+          exit 1
+
+      - name: Docker metadata
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=raw,value=${{ steps.version.outputs.version }},enable=${{ github.ref == 'refs/heads/master' || github.event_name == 'workflow_dispatch' }}
+            type=raw,value=dev,enable=${{ github.event_name == 'push' && github.ref == 'refs/heads/develop' }}
+
+      - name: Build and push
+        id: build
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  scan:
+    name: Scan image with Trivy
+    needs: [publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Scan published image
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ needs.publish.outputs.digest }}
+          format: table
+          exit-code: "1"
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+        env:
+          # Trivy needs registry credentials to pull the (private) image.
+          TRIVY_USERNAME: ${{ github.actor }}
+          TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+
+  # -------------------------------------------------------------- release --
+  # Manual only: runs after a successful publish + scan of the same run.
+  release:
+    name: Release
+    if: github.event_name == 'workflow_dispatch'
+    needs: [publish, scan]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout develop (full history)
+        uses: actions/checkout@v7
+        with:
+          ref: develop
+          fetch-depth: 0
+
+      - name: Configure git identity
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Read current version
+        id: version
+        run: |
+          version="$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Releasing version $version"
+
+      - name: Merge develop into master
+        run: |
+          git fetch origin --tags develop master
+          git checkout -B master origin/master
+          git merge --no-ff origin/develop -m "chore: release ${{ steps.version.outputs.version }}"
+          git push origin master
+
+      - name: Tag the release
+        run: |
+          git tag "${{ steps.version.outputs.version }}"
+          git push origin "${{ steps.version.outputs.version }}"
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${{ steps.version.outputs.version }}"
+          # Greatest existing tag other than the one we just created. Empty on
+          # the very first release, in which case the notes cover all history.
+          prev_tag="$(git tag --sort=-version:refname | grep -Fxv "$version" | head -n1)"
+
+          if [ -n "$prev_tag" ]; then
+            range="$prev_tag..$version"
+          else
+            range="$version"
+          fi
+
+          notes="$(mktemp)"
+          {
+            echo "## What's changed"
+            echo ""
+            # Merge commits and the release bump commit are noise here.
+            git log $range --no-merges --pretty=format:'- %s (%h)' \
+              | grep -v '^- chore: release ' || true
+          } > "$notes"
+
+          gh release create "$version" --title "$version" --notes-file "$notes"
+
+      - name: Bump version on develop
+        run: |
+          IFS='.' read -r major minor patch <<< "${{ steps.version.outputs.version }}"
+          case "${{ inputs.bump }}" in
+            major) major=$((major + 1)); minor=0; patch=0 ;;
+            minor) minor=$((minor + 1)); patch=0 ;;
+            patch) patch=$((patch + 1)) ;;
+          esac
+          new_version="$major.$minor.$patch"
+
+          git checkout develop
+          sed -i -E "0,/^version = \"[^\"]+\"/s//version = \"$new_version\"/" Cargo.toml
+          # Keep Cargo.lock in sync so CI's --locked builds keep working.
+          cargo update --workspace
+          git add Cargo.toml Cargo.lock
+          git commit -m "chore: bump version to $new_version"
+          git push origin develop
+
+      - name: Summary
+        run: |
+          {
+            echo "## Release ${{ steps.version.outputs.version }}"
+            echo ""
+            echo "- Checks passed; published and scanned \`${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.version.outputs.version }}\`"
+            echo "- Merged \`develop\` into \`master\` and pushed tag \`${{ steps.version.outputs.version }}\`"
+            echo "- Published the GitHub Release \`${{ steps.version.outputs.version }}\`"
+            echo "- Bumped \`develop\` to the next version (\`${{ inputs.bump }}\`)"
+          } >> "$GITHUB_STEP_SUMMARY"
