@@ -74,7 +74,7 @@ impl Default for PwpClientSettings {
 }
 
 fn default_listen_address() -> String {
-    "0.0.0.0".to_string()
+    "127.0.0.1".to_string()
 }
 
 fn default_listen_port() -> u16 {
@@ -122,7 +122,7 @@ mod tests {
     fn minimal_config_uses_defaults() {
         let settings = parse(MINIMAL).unwrap();
 
-        assert_that!(settings.server.listen_address, eq("0.0.0.0"));
+        assert_that!(settings.server.listen_address, eq("127.0.0.1"));
         assert_that!(settings.server.listen_port, eq(8080));
         assert_that!(settings.client.tls_root_certificate_path, none());
         assert_that!(settings.client.proxy_client_connect_timeout_ms, eq(5000));
@@ -230,7 +230,7 @@ mod tests {
         assert_that!(settings.manager.max_idle_secs, eq(42));
         assert_that!(settings.proxmox.token_secret, eq("envsecret"));
         // Settings without an environment override keep their file values
-        assert_that!(settings.server.listen_address, eq("0.0.0.0"));
+        assert_that!(settings.server.listen_address, eq("127.0.0.1"));
 
         unsafe {
             std::env::remove_var("PWP_SERVER__LISTEN_PORT");
