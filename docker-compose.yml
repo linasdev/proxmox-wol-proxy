@@ -8,5 +8,7 @@ services:
     # WOL broadcasts would be confined to the container's isolated network.
     network_mode: host
     volumes:
+      # Copy pwp.minimal.toml or pwp.full.toml to pwp.toml first; if the
+      # mount source doesn't exist, Docker creates a directory instead.
       - ./pwp.toml:/app/pwp.toml:ro
     restart: unless-stopped

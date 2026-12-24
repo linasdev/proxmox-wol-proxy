@@ -1,0 +1,19 @@
+# Minimal Proxmox Wake-on-LAN proxy configuration.
+# The application reads `pwp.toml` — copy this file over it:
+#     cp pwp.minimal.toml pwp.toml
+# Everything not listed here uses its built-in default (listener on
+# 127.0.0.1:8080, 5-minute idle shutdown, etc.). See pwp.full.toml for a
+# fully documented version with every option explained.
+# Replace the placeholder values below before deploying.
+
+[proxmox]
+mac-address = "00:11:22:33:44:55"
+broadcast-address = "192.168.1.255"
+node-name = "pve"
+base-url = "https://192.168.1.10:8006"
+token-id = "pwp@pve!proxmox-wol"
+token-secret = "00000000-0000-0000-0000-000000000000"
+
+[[targets]]
+name = "app"
+vm-id = 101

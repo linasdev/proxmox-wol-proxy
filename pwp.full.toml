@@ -1,0 +1,331 @@
+# =============================================================================
+# Proxmox Wake-on-LAN proxy — fully documented configuration (pwp.full.toml)
+# =============================================================================
+#
+# This is the reference/template config with every option explained. The
+# application always reads `pwp.toml` from its working directory — to use
+# this file, copy it over `pwp.toml`:
+#     cp pwp.full.toml pwp.toml
+# In the provided Docker setup that is `/app/pwp.toml` (the host's
+# `./pwp.toml` is bind-mounted there read-only). Any file paths referenced
+# below (TLS certs, etc.) must exist *inside the container*, not just on the
+# host.
+#
+# KEBAB-CASE KEYS
+# ---------------
+# All keys use kebab-case (e.g. `listen-port`), matching the Rust structs'
+# `#[serde(rename_all = "kebab-case")]`.
+#
+# ENVIRONMENT OVERRIDES
+# ---------------------
+# Any value below can be overridden by an environment variable without editing
+# this file. Variables are prefixed with `PWP`, sections are separated by a
+# double underscore `__`, and underscores within a segment become kebab-case:
+#
+#   PWP_SERVER__LISTEN_PORT=9999              -> server.listen-port
+#   PWP_MANAGER__MAX_IDLE_SECS=42             -> manager.max-idle-secs
+#   PWP_PROXMOX__TOKEN_SECRET=...             -> proxmox.token-secret
+#
+# This is the recommended way to inject secrets (token-secret, etc.) in
+# Docker via `-e` / `env_file` instead of baking them into the image.
+#
+# REQUIRED SECTIONS
+# -----------------
+# `[proxmox]` and `[[targets]]` must be present.
+# `[server]`, `[client]`, and `[manager]` are optional and fall back to the defaults shown below.
+#
+# =============================================================================
+
+
+# =============================================================================
+# [server] — the HTTP(S) listener that receives proxied requests
+# =============================================================================
+# Optional section. Every field has a default, so you may omit this whole
+# section. Placeholders below are pre-filled with the built-in defaults so you
+# can see them; change only what you need.
+[server]
+
+# Address to bind the listener to.
+#   Default: "127.0.0.1"
+# The deployment uses `network_mode: host` with the reverse proxy running on
+# the same host, so loopback is the safe default: only local processes (i.e.
+# your reverse proxy) can reach this service, mitigating the "arbitrary HTTP
+# requests" risk the README warns about. Wake-on-LAN is unaffected — WoL
+# packets are sent outbound over UDP and don't depend on this binding.
+# Set to "0.0.0.0" only if you deliberately need LAN-wide access.
+listen-address = "127.0.0.1"
+
+# TCP port to bind the listener to.
+#   Default: 8080
+# Matches the Dockerfile's `EXPOSE 8080`. Point your reverse proxy here.
+listen-port = 8080
+
+# --- Optional TLS for the listener (server-side) ---------------------------
+# Enables TLS on the incoming listener. Both paths must be set together;
+# setting only one is a fatal configuration error
+# (`IncompleteServerTlsDetails`). Leave both unset to serve plain HTTP.
+#
+# These are mutually coupled (all-or-nothing), so they are shown commented out.
+# If you enable them, the certificate files must exist inside the container
+# (e.g. mount them as additional volumes in docker-compose.yml).
+#
+# tls-certificate-chain-path = "/app/certs/fullchain.pem"
+# tls-private-key-path = "/app/certs/privkey.pem"
+
+
+# =============================================================================
+# [client] — outbound HTTP client used to reach proxied targets
+# =============================================================================
+# Optional section. Every field has a default. This client is used to forward
+# requests to the VMs/services behind the proxy.
+[client]
+
+# --- Optional custom root CA bundle (client-side) ---------------------------
+# Path to a PEM file with root certificates to trust when making outbound
+# requests to proxied targets. Useful if your VMs/services use an internal CA.
+# Leave unset to use the system trust store (the Debian image ships
+# `ca-certificates`). Commented out because it has no default and is optional.
+# tls-root-certificate-path = "/app/certs/internal-ca.pem"
+
+# TCP connect-phase timeout (milliseconds) for proxied outbound requests.
+#   Default: 5000
+# 0 means "no timeout".
+proxy-client-connect-timeout-ms = 5000
+
+# Total request timeout (milliseconds) for proxied outbound requests, measured
+# from when the request starts connecting until the response body has finished.
+#   Default: 300000  (5 minutes)
+# 0 means "no timeout". Increase for large/slow uploads or downloads.
+proxy-client-timeout-ms = 300000
+
+
+# =============================================================================
+# [manager] — core scheduling / lifecycle behaviour
+# =============================================================================
+# Optional section. You may omit `[manager]` entirely — or any field inside
+# it — and the defaults shown below apply.
+[manager]
+
+# --- Optional allow-list of trusted reverse-proxy IP addresses --------------
+# If set, only requests whose peer IP appears in this list are accepted; all
+# others are rejected with 403 (AccessDenied). If unset, every peer is allowed.
+#
+# SECURITY: The README warns that without a reverse proxy in front, anyone can
+# make this service issue arbitrary HTTP requests. Setting this list (and/or
+# binding to 127.0.0.1) is the recommended protection.
+#
+# In the Docker `network_mode: host` setup, a reverse proxy on the same host
+# connects from the loopback address, so "127.0.0.1" is the sensible value.
+# Commented out by default so an out-of-the-box run is permissive; uncomment
+# and set to your proxy's address(ies) to lock it down.
+# trusted-proxy-addresses = ["127.0.0.1"]
+
+# --- Groups of VM IDs that cannot run at the same time ----------------------
+# Each inner array is a group. VMs within the same group are mutually
+# exclusive: the manager will not start one while another in the same group is
+# running/starting (it returns "node busy" instead). Groups are independent of
+# each other.
+#   Default: []  (no mutual exclusion)
+# Note the *nested* array format: [[101, 102], [103, 104]]. A flat list like
+# [101, 102] is rejected. Example shown commented out; set to [] if unused.
+mutually-exclusive-vm-ids = []
+# mutually-exclusive-vm-ids = [[101, 102], [103, 104, 105]]
+
+# Treat VMs that are NOT listed in any [[targets]] entry as mutually exclusive
+# with everything the manager starts.
+#   Default: true
+# When true, a running non-managed VM blocks the manager from starting managed
+# VMs (and from shutting the node down). Set to false to ignore non-managed
+# VMs for exclusion purposes.
+treat-non-managed-vms-as-mutually-exclusive = true
+
+# When the last managed VM is shut down, only shut down the Proxmox node if
+# there are also no non-managed VMs running.
+#   Default: true
+# Prevents powering off the node while other (unmanaged) VMs are still up.
+# Only relevant when `treat-non-managed-vms-as-mutually-exclusive` is false,
+# or as an extra safety check; keep true unless you deliberately want the node
+# to power off regardless of other running VMs.
+prevent-shutdown-when-non-managed-vms-active = true
+
+# How long a VM may stay idle (no requests) before it is shut down, in seconds.
+#   Default: 300  (5 minutes)
+# This is the global default; an individual target can override it with its own
+# `max-idle-secs`. Any incoming request resets the timer.
+max-idle-secs = 300
+
+# Delay (milliseconds) inserted after each reachability check while waiting for
+# the Proxmox node to wake up (after a Wake-on-LAN packet).
+#   Default: 500
+# Lower = poll more aggressively; higher = gentler on the network/API.
+reachability-check-delay-ms = 500
+
+# Delay (milliseconds) between guest-agent pings while waiting for a VM to
+# finish booting.
+#   Default: 1000
+# The manager pings the QEMU guest agent to know when a VM is truly ready.
+guest-agent-ping-delay-ms = 1000
+
+# Maximum time (seconds) to wait for a VM to report ready via the guest agent
+# after it has been started, before giving up.
+#   Default: 30
+# If the VM is running but never answers the guest-agent ping within this
+# window, the start is treated as failed.
+vm-start-timeout-secs = 30
+
+# Interval (seconds) between repeated Wake-on-LAN packets sent while trying to
+# wake the Proxmox node.
+#   Default: 30
+# WoL packets are easy to lose, so they are re-sent on this interval until the
+# node becomes reachable or the attempt limit is hit.
+wake-on-lan-every-secs = 30
+
+# Maximum number of Wake-on-LAN packets to send before giving up on waking the
+# node.
+#   Default: 3
+# Combined with `wake-on-lan-every-secs`, this bounds the total wake attempt
+# window (attempts * interval).
+wake-on-lan-attempts = 3
+
+
+# =============================================================================
+# [proxmox] — connection to the Proxmox VE node / API
+# =============================================================================
+# Required section. `mac-address`, `broadcast-address`, `node-name`,
+# `base-url`, `token-id`, and `token-secret` are REQUIRED (no defaults).
+# The rest have defaults.
+#
+# REPLACE THE PLACEHOLDER VALUES BELOW with your real ones (or override via
+# environment variables — recommended for secrets).
+[proxmox]
+
+# MAC address of the Proxmox node's network interface used for Wake-on-LAN.
+# REQUIRED — no default. Placeholder shown; set to your node's real MAC.
+# Find it with `ip link` on the node, or in your router's DHCP table.
+mac-address = "00:11:22:33:44:55"
+
+# Broadcast address the Wake-on-LAN UDP packets are sent to (destination port
+# 9). REQUIRED — no default. Placeholder shown.
+#   - Subnet-directed broadcast, e.g. "192.168.1.255" for a 192.168.1.0/24 LAN
+#   - Or the limited broadcast "255.255.255.255"
+# Because the container uses `network_mode: host`, the broadcast reaches your
+# real LAN broadcast domain (bridge networking would trap it in the container).
+broadcast-address = "192.168.1.255"
+
+# Name of the Proxmox node as known to the cluster (shown in the web UI).
+# REQUIRED — no default. Placeholder shown.
+node-name = "pve"
+
+# Base URL of the Proxmox API, including scheme, host, and port 8006.
+# REQUIRED — no default. Placeholder shown.
+# Example: "https://192.168.1.10:8006"
+base-url = "https://192.168.1.10:8006"
+
+# API token ID in the form `user@realm!tokenid`.
+# REQUIRED — no default. Placeholder shown.
+# Create one in the Proxmox UI: Datacenter -> Permissions -> API Tokens, or:
+#   pveum user token add <user>@<realm> <tokenid> --privsep 0
+# Grant the token only the privileges it needs (e.g. VM power management +
+# Sys.Audit on /nodes/<node>).
+token-id = "pwp@pve!proxmox-wol"
+
+# API token secret (UUID). REQUIRED — no default.
+# SECURITY: This is a secret. Prefer injecting it via an environment variable
+# (PWP_PROXMOX__TOKEN_SECRET) rather than storing it in this file. The value
+# below is a placeholder and must be replaced.
+token-secret = "00000000-0000-0000-0000-000000000000"
+
+# --- Optional certificate fingerprint pinning -------------------------------
+# SHA-256 fingerprint of the Proxmox node's TLS certificate, used to verify the
+# server instead of trusting the system CA store. Recommended for the
+# self-signed certificate Proxmox ships with.
+#   Default: unset (fall back to normal TLS verification)
+# Format: hex, with or without colons, e.g.
+#   "AA:BB:CC:...". Colons are stripped and it is lower-cased before compare.
+# Get it on the node with:
+#   pvecm updatecerts --silent; openssl x509 -noout -fingerprint \
+#     -sha256 -in /etc/pve/local/pve-ssl.pem
+# Commented out because it is optional; uncomment and set to pin the cert.
+# certificate-fingerprint = "AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99"
+
+# TCP connect-phase timeout (milliseconds) for API calls to Proxmox.
+#   Default: 1000
+connect-timeout-ms = 1000
+
+# Total timeout (milliseconds) for API calls to Proxmox.
+#   Default: 5000
+timeout-ms = 5000
+
+
+# =============================================================================
+# [[targets]] — the VMs/services this proxy can wake and forward to
+# =============================================================================
+# Required. An array of tables (`[[targets]]`), one per managed VM/service.
+# Each target maps a friendly `name` (used by the `X-Proxy-Target` request
+# header) to a Proxmox `vm-id`, plus optional proxying behaviour.
+#
+# REQUIRED per-target fields: `name` and `vm-id`.
+# OPTIONAL fields: `default-url`, `max-idle-secs`, `should-proxy`,
+# `preserve-host-header` (defaults shown).
+#
+# Two example targets are provided so the mutually-exclusive grouping and the
+# `X-Proxy-Target` routing are demonstrated. Adjust names/VM IDs/URLs to match
+# your environment.
+
+# --- Target 1: a normal proxied service -------------------------------------
+[[targets]]
+# Friendly name. REQUIRED — no default. Used by clients in the
+# `X-Proxy-Target` header to select this target when multiple targets exist.
+# With only ONE target configured, the header is optional and ignored.
+name = "app"
+
+# Proxmox VM ID (the number shown for the guest). REQUIRED — no default.
+# The manager starts/stops/shuts down this VM and pings its guest agent.
+vm-id = 101
+
+# Default destination URL used when the request does NOT carry an
+# `X-Proxy-URL` header. OPTIONAL.
+#   Default: unset (a URL must then come from the `X-Proxy-URL` header)
+# The request's path and query are appended to this base URL. Must include a
+# host. Example: "http://app.lan:8080" or "https://192.168.1.101".
+# Commented out to show it is optional; set it to give this target a default.
+# default-url = "http://192.168.1.101:80"
+
+# Per-target idle timeout (seconds) that overrides the global
+# `manager.max-idle-secs` for this VM. OPTIONAL.
+#   Default: unset (use manager.max-idle-secs)
+# If several targets share the same `vm-id`, they must agree on this value or
+# startup fails (ConflictingSharedVmMaxIdleSecs).
+# max-idle-secs = 600
+
+# Whether to actually proxy traffic to this target's URL. OPTIONAL.
+#   Default: true
+# When false, the target is only used to wake/keep the VM alive; requests are
+# answered with 204 No Content and no forwarding happens (any `default-url` is
+# dropped). Set to false for "wake-only" targets.
+should-proxy = true
+
+# Preserve the incoming `Host` header when forwarding, instead of rewriting it
+# to the target's host:port. OPTIONAL.
+#   Default: false
+# Leave false for typical reverse-proxy setups (the upstream sees the target's
+# host). Set true when the upstream needs the original public Host value.
+preserve-host-header = false
+
+
+# --- Target 2: demonstrates grouping + a wake-only target -------------------
+[[targets]]
+# Another managed VM. Select it with `X-Proxy-Target: media`.
+name = "media"
+
+# A different VM ID. Because it shares no group with target 1, it can run
+# concurrently with `app` (unless grouped via manager.mutually-exclusive-vm-ids).
+vm-id = 102
+
+# Wake-only example: keep this VM alive on request but do not forward traffic.
+# (Uncomment to use; otherwise it behaves like a normal proxied target.)
+# should-proxy = false
+
+# Wake-only targets ignore default-url, so it is intentionally omitted here.
+# For a forwarding target you would set, e.g.:
+# default-url = "http://192.168.1.102:8920"

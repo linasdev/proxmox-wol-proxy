@@ -15,3 +15,7 @@
 
 # IDEA
 .idea/
+
+# Local configuration with real secrets; copy from pwp.minimal.toml or
+# pwp.full.toml instead of committing this file
+/pwp.toml
