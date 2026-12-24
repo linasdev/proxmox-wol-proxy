@@ -2,7 +2,7 @@ services:
   proxmox-wol-proxy:
     build:
       context: .
-    image: proxmox-wol-proxy:latest
+    image: ghcr.io/linasdev/proxmox-wol-proxy:dev
     # Wake-on-LAN packets must reach the LAN's broadcast domain, so the
     # container shares the host network stack. With bridge networking the
     # WOL broadcasts would be confined to the container's isolated network.
