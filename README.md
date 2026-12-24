@@ -22,7 +22,7 @@ cp pwp.full.toml pwp.toml      # every option, fully documented, with defaults s
 ## Docker
 Build and run with Docker Compose:
 ```sh
-docker compose up -d --build
+docker compose up -d
 ```
 The container uses the host network stack (`network_mode: host`), because Wake-on-LAN broadcasts must reach your LAN's broadcast domain; bridge networking would confine them to the container's isolated network. Your `pwp.toml` (copied from `pwp.minimal.toml` or `pwp.full.toml` first — see [Configuration](#configuration)) is mounted from the project directory into the container at `/app/pwp.toml` — make sure any paths inside it (e.g. TLS certificate locations) exist within the container.
 
