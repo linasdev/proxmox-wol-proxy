@@ -57,7 +57,7 @@ jobs:
 
       - name: Merge develop into master
         run: |
-          git fetch origin master
+          git fetch origin develop master
           git checkout -B master origin/master
           git merge --no-ff origin/develop -m "chore: release ${{ steps.version.outputs.version }}"
           git push origin master
