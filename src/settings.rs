@@ -13,7 +13,9 @@ pub struct PwpSettings {
     #[serde(default)]
     pub client: PwpClientSettings,
 
+    #[serde(default)]
     pub manager: PwpManagerSettings,
+
     pub proxmox: PwpProxmoxSettings,
     pub targets: Vec<PwpTargetSettings>,
 }
@@ -96,8 +98,6 @@ mod tests {
     use googletest::prelude::*;
 
     const MINIMAL: &str = r#"
-        [manager]
-
         [proxmox]
         mac-address = "10:ff:e0:8c:69:3c"
         broadcast-address = "10.10.255.255"
@@ -162,8 +162,8 @@ mod tests {
     #[gtest]
     fn parses_nested_mutually_exclusive_vm_ids() {
         let toml = MINIMAL.replace(
-            "[manager]",
-            "[manager]\nmutually-exclusive-vm-ids = [[101, 102], [103, 104, 105]]",
+            "[proxmox]",
+            "[manager]\nmutually-exclusive-vm-ids = [[101, 102], [103, 104, 105]]\n\n[proxmox]",
         );
         let settings = parse(&toml).unwrap();
 
@@ -176,8 +176,8 @@ mod tests {
     #[gtest]
     fn rejects_flat_mutually_exclusive_vm_ids() {
         let toml = MINIMAL.replace(
-            "[manager]",
-            "[manager]\nmutually-exclusive-vm-ids = [101, 102]",
+            "[proxmox]",
+            "[manager]\nmutually-exclusive-vm-ids = [101, 102]\n\n[proxmox]",
         );
 
         assert_that!(parse(&toml), err(anything()));
@@ -201,8 +201,8 @@ mod tests {
     #[gtest]
     fn parses_proxy_client_timeout_overrides() {
         let toml = MINIMAL.replace(
-            "[manager]",
-            "[client]\nproxy-client-connect-timeout-ms = 0\nproxy-client-timeout-ms = 42\n\n[manager]",
+            "[proxmox]",
+            "[client]\nproxy-client-connect-timeout-ms = 0\nproxy-client-timeout-ms = 42\n\n[proxmox]",
         );
         let settings = parse(&toml).unwrap();
 

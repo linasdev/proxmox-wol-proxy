@@ -34,6 +34,25 @@ pub struct PwpManagerSettings {
     pub wake_on_lan_attempts: u32,
 }
 
+impl Default for PwpManagerSettings {
+    fn default() -> Self {
+        Self {
+            trusted_proxy_addresses: None,
+            mutually_exclusive_vm_ids: Vec::new(),
+            treat_non_managed_vms_as_mutually_exclusive:
+                default_treat_non_managed_vms_as_mutually_exclusive(),
+            prevent_shutdown_when_non_managed_vms_active:
+                default_prevent_shutdown_when_non_managed_vms_active(),
+            max_idle_secs: default_max_idle_secs(),
+            reachability_check_delay_ms: default_reachability_check_delay_ms(),
+            guest_agent_ping_delay_ms: default_guest_agent_ping_delay_ms(),
+            vm_start_timeout_secs: default_vm_start_timeout_secs(),
+            wake_on_lan_every_secs: default_wake_on_lan_every_secs(),
+            wake_on_lan_attempts: default_wake_on_lan_attempts(),
+        }
+    }
+}
+
 fn default_treat_non_managed_vms_as_mutually_exclusive() -> bool {
     true
 }
