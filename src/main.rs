@@ -71,9 +71,13 @@ async fn main() -> Result<(), PwpError> {
                         .await
                         .expect("Failed to spawn blocking task")?;
 
-                let client_config = ClientConfig::builder()
-                    .with_root_certificates(root_certificate_store)
-                    .with_no_client_auth();
+                let client_config = ClientConfig::builder_with_provider(Arc::new(
+                    rustls::crypto::aws_lc_rs::default_provider(),
+                ))
+                .with_safe_default_protocol_versions()
+                .map_err(|error| PwpError::FailedToConfigureTlsClient(Arc::new(error)))?
+                .with_root_certificates(root_certificate_store)
+                .with_no_client_auth();
 
                 Some(client_config)
             } else {
@@ -164,7 +168,7 @@ fn load_root_certificate_store(path: &PathBuf) -> Result<RootCertStore, PwpError
         rustls_pemfile::certs(&mut buffer_reader).collect::<Result<Vec<_>, _>>()?;
 
     let mut root_certificate_store = RootCertStore::empty();
-    root_certificate_store.add_parsable_certificates(root_certificates.into_iter());
+    root_certificate_store.add_parsable_certificates(root_certificates);
 
     Ok(root_certificate_store)
 }

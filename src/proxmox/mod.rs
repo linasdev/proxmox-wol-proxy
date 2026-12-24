@@ -51,12 +51,16 @@ impl PwpProxmoxNode {
 
         let proxy_target_client_config =
             if let Some(certificate_fingerprint) = settings.certificate_fingerprint.as_ref() {
-                let client_config = ClientConfig::builder()
-                    .dangerous()
-                    .with_custom_certificate_verifier(PwpProxmoxCertificateVerifier::new(
-                        certificate_fingerprint,
-                    )?)
-                    .with_no_client_auth();
+                let client_config = ClientConfig::builder_with_provider(Arc::new(
+                    rustls::crypto::aws_lc_rs::default_provider(),
+                ))
+                .with_safe_default_protocol_versions()
+                .map_err(|error| PwpError::FailedToConfigureTlsClient(Arc::new(error)))?
+                .dangerous()
+                .with_custom_certificate_verifier(PwpProxmoxCertificateVerifier::new(
+                    certificate_fingerprint,
+                )?)
+                .with_no_client_auth();
 
                 Some(Arc::new(client_config))
             } else {

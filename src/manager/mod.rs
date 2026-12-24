@@ -287,7 +287,7 @@ impl PwpManager {
             );
             let mut target_url = Url::parse(target_url).map_err(PwpError::InvalidProxyTargetUrl)?;
 
-            if let Some(_) = target_url.host_str() {
+            if target_url.host_str().is_some() {
                 let request_uri = request.uri();
                 target_url.set_path(request_uri.path());
                 target_url.set_query(request_uri.query());

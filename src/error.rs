@@ -31,6 +31,7 @@ pub enum PwpError {
     InvalidBroadcastAddress(AddrParseError),
     InvalidTrustedProxyAddress(AddrParseError),
     InvalidCertificateFingerprint(hex::FromHexError),
+    FailedToConfigureTlsClient(Arc<rustls::Error>),
     ProxmoxVmStartTimedOut(Option<PwpActiveVm>),
     InvalidProxmoxAuthorizationHeader,
     IncompleteServerTlsDetails,
@@ -93,6 +94,9 @@ impl Display for PwpError {
             }
             PwpError::InvalidCertificateFingerprint(error) => {
                 write!(fmt, "Invalid certificate fingerprint: {error}")
+            }
+            PwpError::FailedToConfigureTlsClient(error) => {
+                write!(fmt, "Failed to configure TLS client: {error}")
             }
             PwpError::ProxmoxVmStartTimedOut(_) => write!(fmt, "Proxmox VM start timed out"),
             PwpError::InvalidProxmoxAuthorizationHeader => {

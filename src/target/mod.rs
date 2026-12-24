@@ -13,7 +13,7 @@ use url::Url;
 
 pub mod settings;
 
-const HOP_BY_HOP_HEADERS: LazyLock<HashSet<HeaderName>> = LazyLock::new(|| {
+static HOP_BY_HOP_HEADERS: LazyLock<HashSet<HeaderName>> = LazyLock::new(|| {
     HashSet::from([
         HeaderName::from_static("connection"),
         HeaderName::from_static("keep-alive"),
@@ -223,17 +223,15 @@ impl PwpProxyTarget {
     fn extract_dynamic_hop_by_hop_headers(header_map: &HeaderMap) -> HashSet<HeaderName> {
         let mut hop_by_hop_headers = HashSet::new();
 
-        if let Some(connection_header) = header_map.get(header::CONNECTION) {
-            if let Ok(connection_header) = connection_header.to_str() {
-                for connection_header_part in connection_header.split(',') {
-                    let trimmed_connection_header_part = connection_header_part.trim();
-                    if !trimmed_connection_header_part.is_empty() {
-                        if let Ok(header_name) =
-                            HeaderName::from_str(trimmed_connection_header_part)
-                        {
-                            hop_by_hop_headers.insert(header_name);
-                        }
-                    }
+        if let Some(connection_header) = header_map.get(header::CONNECTION)
+            && let Ok(connection_header) = connection_header.to_str()
+        {
+            for connection_header_part in connection_header.split(',') {
+                let trimmed_connection_header_part = connection_header_part.trim();
+                if !trimmed_connection_header_part.is_empty()
+                    && let Ok(header_name) = HeaderName::from_str(trimmed_connection_header_part)
+                {
+                    hop_by_hop_headers.insert(header_name);
                 }
             }
         }
