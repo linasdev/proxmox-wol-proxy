@@ -8,16 +8,16 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-config = "0.15.25"
-log = "0.4.33"
-env_logger = "0.11.11"
-url = "2.5.8"
+config = "0.15.27"
+log = "0.4.35"
+env_logger = "0.11.13"
+url = "2.5.9"
 macaddr = "1.0.1"
-sha2 = "0.11.0"
+sha2 = "0.11.3"
 hex = "0.4.3"
-futures-util = "0.3.33"
-serde_json = "1.0.151"
-tokio-util = "0.7.19"
+futures-util = "0.3.34"
+serde_json = "1.0.157"
+tokio-util = "0.7.20"
 http-body-util = "0.1.5"
 axum = {version="0.8.9", features = ["macros"]}
 
@@ -26,24 +26,24 @@ version = "0.8.0"
 features = ["tls-rustls"]
 
 [dependencies.reqwest]
-version = "0.13.4"
+version = "0.13.5"
 features = ["rustls", "form", "stream"]
 
 [dependencies.tokio]
-version = "1.53.1"
+version = "1.55.0"
 features = ["macros", "net", "rt-multi-thread"]
 
 [dependencies.serde]
-version = "1.0.228"
+version = "1.0.230"
 features = ["derive"]
 
 [dependencies.rustls]
-version = "0.23.43"
+version = "0.23.49"
 default-features = false
 features = ["aws-lc-rs"]
 
 [dependencies.rustls-webpki]
-version = "0.103.14"
+version = "0.103.17"
 default-features = false
 features = ["aws-lc-rs"]
 
