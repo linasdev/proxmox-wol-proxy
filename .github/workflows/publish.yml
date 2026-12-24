@@ -3,12 +3,16 @@ name: Publish
 # Builds the Docker image and pushes it to the GitHub Container Registry
 # attached to this repository: ghcr.io/<owner>/<repo>.
 #
+# Tagging depends on the branch:
+#   - master  -> the released version tag (e.g. 0.1.0)
+#   - develop -> the rolling `dev` tag
+#
 # Runs on every push to master (including the merge performed by the Release
-# workflow, which triggers this one explicitly) and can also be triggered
-# manually.
+# workflow, which triggers this one explicitly) and on every push to develop,
+# and can also be triggered manually.
 on:
   push:
-    branches: [master]
+    branches: [master, develop]
   workflow_dispatch:
 
 permissions:
@@ -50,15 +54,22 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Ensure the branch is publishable
+        run: |
+          case "${{ github.ref }}" in
+            refs/heads/master|refs/heads/develop) exit 0 ;;
+          esac
+          echo "::error::Publish only tags master (version) and develop (dev); refusing to run on ${{ github.ref }}"
+          exit 1
+
       - name: Docker metadata
         id: meta
         uses: docker/metadata-action@v6
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           tags: |
-            type=raw,value=latest,enable={{is_default_branch}}
-            type=raw,value=${{ steps.version.outputs.version }}
-            type=sha,prefix=sha-,format=short
+            type=raw,value=${{ steps.version.outputs.version }},enable=${{ github.ref == 'refs/heads/master' }}
+            type=raw,value=dev,enable=${{ github.ref == 'refs/heads/develop' }}
 
       - name: Build and push
         id: build
