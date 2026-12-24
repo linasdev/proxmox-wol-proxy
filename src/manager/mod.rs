@@ -5,9 +5,9 @@ use crate::settings::PwpSettings;
 use crate::target::PwpProxyTarget;
 use axum::body::Body;
 use axum::http::Request;
-use chrono::Utc;
 use futures_util::future;
 use futures_util::future::{BoxFuture, FutureExt, OptionFuture, select_all};
+use jiff::{SignedDuration, Timestamp};
 use log::{debug, info, warn};
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{AddrParseError, IpAddr, SocketAddr};
@@ -658,15 +658,15 @@ impl PwpManager {
 
     fn format_instant(instant: Instant) -> String {
         let now_instant = Instant::now();
-        let now_utc = Utc::now();
+        let now = Timestamp::now();
 
-        let date_time = if instant >= now_instant {
-            now_utc + chrono::Duration::from_std(instant - now_instant).unwrap()
+        let timestamp = if instant >= now_instant {
+            now + SignedDuration::try_from(instant - now_instant).unwrap()
         } else {
-            now_utc - chrono::Duration::from_std(now_instant - instant).unwrap()
+            now - SignedDuration::try_from(now_instant - instant).unwrap()
         };
 
-        date_time.to_rfc3339()
+        timestamp.to_string()
     }
 }
 
@@ -772,14 +772,12 @@ mod tests {
 
     #[gtest]
     fn format_instant_returns_rfc3339_for_future_instant() {
-        let offset = chrono::Duration::hours(1);
-        let before = Utc::now();
+        let offset = SignedDuration::from_secs(3600);
+        let before = Timestamp::now();
         let formatted = PwpManager::format_instant(Instant::now() + Duration::from_secs(3600));
-        let after = Utc::now();
+        let after = Timestamp::now();
 
-        let parsed = chrono::DateTime::parse_from_rfc3339(&formatted)
-            .unwrap()
-            .with_timezone(&Utc);
+        let parsed: Timestamp = formatted.parse().unwrap();
 
         assert_that!(parsed, all![ge(before + offset), le(after + offset)]);
     }
