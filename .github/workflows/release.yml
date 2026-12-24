@@ -3,13 +3,15 @@ name: Release
 # Manually triggered release:
 #   1. merges develop into master and pushes it
 #   2. tags the merge commit as X.Y.Z (X.Y.Z = version currently on develop)
-#   3. bumps the version in develop's Cargo.toml/Cargo.lock by the chosen
+#   3. creates a GitHub Release for the tag, with the commit messages since the
+#      previous release as its notes
+#   4. bumps the version in develop's Cargo.toml/Cargo.lock by the chosen
 #      patch/minor/major amount and pushes develop
-#   4. triggers the Publish workflow on master, which builds and pushes the
+#   5. triggers the Publish workflow on master, which builds and pushes the
 #      Docker image tagged with the new version
 #
 # Note: pushes made with the workflow's GITHUB_TOKEN do not trigger other
-# workflows on their own, which is why step 4 invokes Publish explicitly.
+# workflows on their own, which is why step 5 invokes Publish explicitly.
 on:
   workflow_dispatch:
     inputs:
@@ -57,7 +59,7 @@ jobs:
 
       - name: Merge develop into master
         run: |
-          git fetch origin develop master
+          git fetch origin --tags develop master
           git checkout -B master origin/master
           git merge --no-ff origin/develop -m "chore: release ${{ steps.version.outputs.version }}"
           git push origin master
@@ -66,6 +68,32 @@ jobs:
         run: |
           git tag "${{ steps.version.outputs.version }}"
           git push origin "${{ steps.version.outputs.version }}"
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${{ steps.version.outputs.version }}"
+          # Greatest existing tag other than the one we just created. Empty on
+          # the very first release, in which case the notes cover all history.
+          prev_tag="$(git tag --sort=-version:refname | grep -Fxv "$version" | head -n1)"
+
+          if [ -n "$prev_tag" ]; then
+            range="$prev_tag..$version"
+          else
+            range="$version"
+          fi
+
+          notes="$(mktemp)"
+          {
+            echo "## What's changed"
+            echo ""
+            # Merge commits and the release bump commit are noise here.
+            git log $range --no-merges --pretty=format:'- %s (%h)' \
+              | grep -v '^- chore: release ' || true
+          } > "$notes"
+
+          gh release create "$version" --title "$version" --notes-file "$notes"
 
       - name: Bump version on develop
         run: |
@@ -96,6 +124,7 @@ jobs:
             echo "## Release ${{ steps.version.outputs.version }}"
             echo ""
             echo "- Merged \`develop\` into \`master\` and pushed tag \`${{ steps.version.outputs.version }}\`"
+            echo "- Published the GitHub Release \`${{ steps.version.outputs.version }}\`"
             echo "- Bumped \`develop\` to the next version (\`${{ inputs.bump }}\`)"
             echo "- Triggered the Publish workflow on \`master\` — check its run for the image build"
           } >> "$GITHUB_STEP_SUMMARY"
