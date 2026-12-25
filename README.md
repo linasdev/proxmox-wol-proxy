@@ -19,6 +19,15 @@ cp pwp.full.toml pwp.toml      # every option, fully documented, with defaults s
 
 `pwp.toml` is git-ignored because it will contain your real secrets.
 
+## Enabling WoL on Proxmox
+
+To enable Wake-on-LAN on a Proxmox host, you must configure the network interface to enable WoL. Add the following to `/etc/network/interfaces` (replace `nic0` with your actual interface name):
+
+```
+iface nic0 inet manual
+        post-up /usr/sbin/ethtool -s nic0 wol g
+```
+
 ## Docker
 Build and run with Docker Compose:
 ```sh
