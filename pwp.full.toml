@@ -57,7 +57,7 @@ listen-address = "127.0.0.1"
 
 # TCP port to bind the listener to.
 #   Default: 8080
-# Matches the Dockerfile's `EXPOSE 8080`. Point your reverse proxy here.
+# Point your reverse proxy here.
 listen-port = 8080
 
 # --- Optional TLS for the listener (server-side) ---------------------------
