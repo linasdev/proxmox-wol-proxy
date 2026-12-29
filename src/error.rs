@@ -4,7 +4,7 @@ use axum::http::header::ToStrError;
 use axum::response::{IntoResponse, Response};
 use config::ConfigError;
 use log::warn;
-use std::fmt::{Display, Formatter};
+use std::fmt::{Display, Formatter, Write};
 use std::net::AddrParseError;
 use std::sync::Arc;
 use tokio::io;
@@ -58,8 +58,12 @@ impl Display for PwpError {
                 write!(fmt, "Invalid proxy URL header: {error}")
             }
             PwpError::AxumHttpError(error) => write!(fmt, "Axum http error: {error}"),
-            PwpError::ProxyClientError(error) => write!(fmt, "Proxy client error: {error}"),
-            PwpError::ProxmoxClientError(error) => write!(fmt, "Proxmox client error: {error}"),
+            PwpError::ProxyClientError(error) => {
+                write!(fmt, "Proxy client error: {}", format_reqwest_error(error))
+            }
+            PwpError::ProxmoxClientError(error) => {
+                write!(fmt, "Proxmox client error: {}", format_reqwest_error(error))
+            }
             PwpError::NonSuccessProxmoxResponse(status_code, body) => write!(
                 fmt,
                 "Non-success Proxmox response with status '{status_code}' and body: {body:?}"
@@ -192,5 +196,70 @@ impl IntoResponse for PwpError {
             ),
         }
         .into_response()
+    }
+}
+
+/// Formats a [`reqwest::Error`] including its underlying cause chain.
+///
+/// `reqwest::Error`'s `Display` intentionally omits the root cause (e.g. DNS
+/// failure, connection refused, TLS error, timeout), which makes log messages
+/// unactionable, so the full error chain is appended.
+fn format_reqwest_error(error: &reqwest::Error) -> String {
+    let mut message = error.to_string();
+
+    let mut source = std::error::Error::source(error);
+    while let Some(error) = source {
+        write!(message, ": {error}").expect("Writing to a String cannot fail");
+        source = std::error::Error::source(error);
+    }
+
+    message
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use googletest::prelude::*;
+
+    async fn request_to_closed_port_error() -> reqwest::Error {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        drop(listener);
+
+        reqwest::Client::new()
+            .get(url.as_str())
+            .send()
+            .await
+            .expect_err("Request to a closed port should fail")
+    }
+
+    #[tokio::test]
+    async fn reqwest_error_includes_underlying_cause() -> Result<(), PwpError> {
+        let error = request_to_closed_port_error().await;
+
+        assert_that!(
+            format_reqwest_error(&error),
+            all![
+                starts_with("error sending request for url"),
+                contains_substring("refused").ignoring_ascii_case()
+            ]
+        );
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn proxmox_client_error_displays_underlying_cause() -> Result<(), PwpError> {
+        let error = request_to_closed_port_error().await;
+
+        assert_that!(
+            PwpError::ProxmoxClientError(Arc::new(error)).to_string(),
+            all![
+                starts_with("Proxmox client error: error sending request for url"),
+                contains_substring("refused").ignoring_ascii_case()
+            ]
+        );
+
+        Ok(())
     }
 }
