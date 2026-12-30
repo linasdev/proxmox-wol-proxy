@@ -426,9 +426,7 @@ impl PwpManager {
     /// Adds managed VMs that are running but not tracked, and removes VMs that are
     /// no longer running (alerting `external_shutdown_notify` on them). Returns the
     /// list of running VM ids, or `None` if the node is unreachable.
-    async fn refresh_active_vms(
-        self: Arc<Self>,
-    ) -> Result<Option<Vec<u32>>, PwpError> {
+    async fn refresh_active_vms(self: Arc<Self>) -> Result<Option<Vec<u32>>, PwpError> {
         let Some(running_vm_ids) = self.proxmox_node.get_running_vm_ids().await? else {
             return Ok(None);
         };
@@ -1065,12 +1063,7 @@ mod tests {
 
     #[tokio::test]
     async fn refresh_active_vms_adds_new_managed_running_vm() -> Result<(), PwpError> {
-        let mut ctx = initialize_test_context(
-            "",
-            "",
-            &[("vm1", 1, ""), ("vm2", 2, "")],
-        )
-        .await?;
+        let mut ctx = initialize_test_context("", "", &[("vm1", 1, ""), ("vm2", 2, "")]).await?;
         ctx.mock_running_vms(&[1]).await;
         let manager = ctx.manager().await?;
 
@@ -1079,7 +1072,13 @@ mod tests {
         let running_vm_ids = manager.clone().refresh_active_vms().await?.unwrap();
 
         assert_that!(running_vm_ids, elements_are![eq(&1), eq(&2)]);
-        let active_vm_ids = manager.active_vms.lock().await.keys().copied().collect::<Vec<_>>();
+        let active_vm_ids = manager
+            .active_vms
+            .lock()
+            .await
+            .keys()
+            .copied()
+            .collect::<Vec<_>>();
         assert_that!(active_vm_ids, elements_are![eq(&1), eq(&2)]);
 
         Ok(())
@@ -1096,19 +1095,24 @@ mod tests {
         let running_vm_ids = manager.clone().refresh_active_vms().await?.unwrap();
 
         assert_that!(running_vm_ids, elements_are![eq(&1), eq(&99)]);
-        assert_that!(manager.active_vms.lock().await.keys().copied().collect::<Vec<_>>(), elements_are![eq(&1)]);
+        assert_that!(
+            manager
+                .active_vms
+                .lock()
+                .await
+                .keys()
+                .copied()
+                .collect::<Vec<_>>(),
+            elements_are![eq(&1)]
+        );
 
         Ok(())
     }
 
     #[tokio::test]
-    async fn refresh_active_vms_removes_externally_stopped_vm_and_notifies() -> Result<(), PwpError> {
-        let mut ctx = initialize_test_context(
-            "",
-            "",
-            &[("vm1", 1, ""), ("vm2", 2, "")],
-        )
-        .await?;
+    async fn refresh_active_vms_removes_externally_stopped_vm_and_notifies() -> Result<(), PwpError>
+    {
+        let mut ctx = initialize_test_context("", "", &[("vm1", 1, ""), ("vm2", 2, "")]).await?;
         ctx.mock_running_vms(&[1, 2]).await;
         let manager = ctx.manager().await?;
 
@@ -1123,7 +1127,16 @@ mod tests {
         let running_vm_ids = manager.clone().refresh_active_vms().await?.unwrap();
 
         assert_that!(running_vm_ids, elements_are![eq(&1)]);
-        assert_that!(manager.active_vms.lock().await.keys().copied().collect::<Vec<_>>(), elements_are![eq(&1)]);
+        assert_that!(
+            manager
+                .active_vms
+                .lock()
+                .await
+                .keys()
+                .copied()
+                .collect::<Vec<_>>(),
+            elements_are![eq(&1)]
+        );
         assert_that!(
             tokio::time::timeout(Duration::from_secs(2), external_shutdown_waiter).await,
             ok(anything())
@@ -1138,12 +1151,9 @@ mod tests {
         let base_url = format!("http://{}", listener.local_addr().unwrap());
         drop(listener);
 
-        let ctx = initialize_test_context(
-            "",
-            &format!("base-url = \"{base_url}\""),
-            &[("vm1", 1, "")],
-        )
-        .await?;
+        let ctx =
+            initialize_test_context("", &format!("base-url = \"{base_url}\""), &[("vm1", 1, "")])
+                .await?;
 
         let manager = ctx.manager().await?;
 
