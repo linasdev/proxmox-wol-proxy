@@ -145,6 +145,8 @@ mod tests {
         assert_that!(manager.vm_start_timeout_secs, eq(30));
         assert_that!(manager.wake_on_lan_every_secs, eq(30));
         assert_that!(manager.wake_on_lan_attempts, eq(3));
+        assert_that!(manager.active_vm_refresh_every_secs, eq(60));
+        assert_that!(manager.active_vm_refresh_timeout_secs, eq(300));
 
         assert_that!(settings.proxmox.connect_timeout_ms, eq(1000));
         assert_that!(settings.proxmox.timeout_ms, eq(5000));

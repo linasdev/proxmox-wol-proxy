@@ -16,6 +16,7 @@ use tokio::task::spawn_blocking;
 use tokio::time::Duration;
 use tokio_util::sync::CancellationToken;
 
+pub mod atomic_unsigned_second_instant;
 pub mod error;
 pub mod manager;
 pub mod proxmox;
@@ -60,6 +61,17 @@ async fn main() -> Result<(), PwpError> {
             select! {
                 _ = manager.handle_vm_shutdowns() => {},
                 _ = cancellation_token.cancelled() => info!("Stopping VM shutdown handler"),
+            }
+        }
+    });
+
+    let active_vm_refresh_handler_join_handle = tokio::spawn({
+        let manager = manager.clone();
+        let cancellation_token = cancellation_token.clone();
+        async move {
+            select! {
+                _ = manager.handle_active_vm_refreshes() => {},
+                _ = cancellation_token.cancelled() => info!("Stopping active VM refresh handler"),
             }
         }
     });
@@ -158,6 +170,9 @@ async fn main() -> Result<(), PwpError> {
     vm_shutdown_handler_join_handle
         .await
         .expect("Failed to join with VM shutdown handler task");
+    active_vm_refresh_handler_join_handle
+        .await
+        .expect("Failed to join with active VM refresh handler task");
 
     Ok(())
 }

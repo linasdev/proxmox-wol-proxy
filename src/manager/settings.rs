@@ -32,6 +32,12 @@ pub struct PwpManagerSettings {
 
     #[serde(default = "default_wake_on_lan_attempts")]
     pub wake_on_lan_attempts: u32,
+
+    #[serde(default = "default_active_vm_refresh_every_secs")]
+    pub active_vm_refresh_every_secs: u64,
+
+    #[serde(default = "default_active_vm_refresh_timeout_secs")]
+    pub active_vm_refresh_timeout_secs: u64,
 }
 
 impl Default for PwpManagerSettings {
@@ -49,6 +55,8 @@ impl Default for PwpManagerSettings {
             vm_start_timeout_secs: default_vm_start_timeout_secs(),
             wake_on_lan_every_secs: default_wake_on_lan_every_secs(),
             wake_on_lan_attempts: default_wake_on_lan_attempts(),
+            active_vm_refresh_every_secs: default_active_vm_refresh_every_secs(),
+            active_vm_refresh_timeout_secs: default_active_vm_refresh_timeout_secs(),
         }
     }
 }
@@ -83,4 +91,12 @@ fn default_wake_on_lan_every_secs() -> u64 {
 
 fn default_wake_on_lan_attempts() -> u32 {
     3
+}
+
+fn default_active_vm_refresh_every_secs() -> u64 {
+    60
+}
+
+fn default_active_vm_refresh_timeout_secs() -> u64 {
+    300
 }

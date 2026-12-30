@@ -57,7 +57,7 @@ listen-address = "127.0.0.1"
 
 # TCP port to bind the listener to.
 #   Default: 8080
-# Matches the Dockerfile's `EXPOSE 8080`. Point your reverse proxy here.
+# Point your reverse proxy here.
 listen-port = 8080
 
 # --- Optional TLS for the listener (server-side) ---------------------------
@@ -186,6 +186,17 @@ wake-on-lan-every-secs = 30
 # Combined with `wake-on-lan-every-secs`, this bounds the total wake attempt
 # window (attempts * interval).
 wake-on-lan-attempts = 3
+
+# Interval (seconds) between active VM refresh ticks. Each tick only performs a
+# fetch if the last running-VM fetch happened longer than
+# `active-vm-refresh-timeout-secs` ago.
+#   Default: 60
+active-vm-refresh-every-secs = 60
+
+# Maximum age (seconds) of the last running-VM fetch before the refresh handler
+# goes back to the Proxmox API.
+#   Default: 300
+active-vm-refresh-timeout-secs = 300
 
 
 # =============================================================================

@@ -1,12 +1,10 @@
+use crate::atomic_unsigned_second_instant::AtomicUnsignedSecondInstant;
 use log::info;
 use std::fmt::{Debug, Formatter};
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock};
-use std::time::Duration;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use tokio::sync::Notify;
-use tokio::time::Instant;
-
-static BASE_TIME: LazyLock<Instant> = LazyLock::new(Instant::now);
+use tokio::time::{Duration, Instant};
 
 #[derive(Clone)]
 pub struct PwpActiveVm {
@@ -16,18 +14,20 @@ pub struct PwpActiveVm {
 pub struct PwpActiveVmInner {
     vm_id: u32,
     ongoing_request_count: AtomicU32,
-    idle_since_secs: AtomicU64,
+    idle_since: AtomicUnsignedSecondInstant,
     idle_notify: Notify,
     busy_notify: Notify,
+    external_shutdown_notify: Notify,
     max_idle_duration: Duration,
 }
 
 impl PwpActiveVm {
     pub fn new(vm_id: u32, is_idle: bool, max_idle_duration: Duration) -> Self {
         let ongoing_request_count = AtomicU32::new(0);
-        let idle_since_secs = AtomicU64::new(Instant::now().duration_since(*BASE_TIME).as_secs());
+        let idle_since = AtomicUnsignedSecondInstant::now();
         let idle_notify = Notify::new();
         let busy_notify = Notify::new();
+        let external_shutdown_notify = Notify::new();
 
         if is_idle {
             idle_notify.notify_one();
@@ -36,9 +36,10 @@ impl PwpActiveVm {
         let inner = Arc::new(PwpActiveVmInner {
             vm_id,
             ongoing_request_count,
-            idle_since_secs,
+            idle_since,
             idle_notify,
             busy_notify,
+            external_shutdown_notify,
             max_idle_duration,
         });
 
@@ -51,6 +52,10 @@ impl PwpActiveVm {
 
     pub fn busy_notify(&self) -> &Notify {
         &self.inner.busy_notify
+    }
+
+    pub fn external_shutdown_notify(&self) -> &Notify {
+        &self.inner.external_shutdown_notify
     }
 
     pub fn max_idle_duration(&self) -> Duration {
@@ -70,9 +75,7 @@ impl PwpActiveVm {
     }
 
     pub fn shutdown_at(&self) -> Instant {
-        *BASE_TIME
-            + Duration::from_secs(self.inner.idle_since_secs.load(Ordering::Acquire))
-            + self.inner.max_idle_duration
+        self.inner.idle_since.as_instant() + self.inner.max_idle_duration
     }
 }
 
@@ -93,13 +96,10 @@ impl Drop for PwpOngoingRequestGuard {
         self.inner
             .ongoing_request_count
             .fetch_sub(1, Ordering::Relaxed);
+
         if self.inner.ongoing_request_count.load(Ordering::Acquire) == 0 {
             info!("VM '{}' became idle", self.inner.vm_id);
-
-            self.inner.idle_since_secs.store(
-                Instant::now().duration_since(*BASE_TIME).as_secs(),
-                Ordering::Release,
-            );
+            self.inner.idle_since.set_to_now();
             self.inner.idle_notify.notify_one();
         }
     }
