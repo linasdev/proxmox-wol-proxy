@@ -1,3 +1,4 @@
+use crate::atomic_unsigned_second_instant::AtomicUnsignedSecondInstant;
 use crate::error::PwpError;
 use crate::manager::active_vm::{PwpActiveVm, PwpOngoingRequestGuard};
 use crate::proxmox::PwpProxmoxNode;
@@ -49,6 +50,9 @@ pub struct PwpManager {
     vm_start_timeout_duration: Duration,
     wake_on_lan_every_duration: Duration,
     wake_on_lan_attempts: u32,
+    active_vm_refresh_every_duration: Duration,
+    active_vm_refresh_timeout_duration: Duration,
+    last_active_vm_refresh: AtomicUnsignedSecondInstant,
 }
 
 impl PwpManager {
@@ -108,6 +112,11 @@ impl PwpManager {
         let vm_start_timeout_duration = Duration::from_secs(settings.vm_start_timeout_secs);
         let wake_on_lan_every_duration = Duration::from_secs(settings.wake_on_lan_every_secs);
         let wake_on_lan_attempts = settings.wake_on_lan_attempts;
+        let active_vm_refresh_every_duration =
+            Duration::from_secs(settings.active_vm_refresh_every_secs);
+        let active_vm_refresh_timeout_duration =
+            Duration::from_secs(settings.active_vm_refresh_timeout_secs);
+        let last_active_vm_refresh = AtomicUnsignedSecondInstant::now();
 
         info!(
             "Will sleep {:.2}s after performing each reachability check when starting the Proxmox node",
@@ -138,30 +147,7 @@ impl PwpManager {
             info!("Will shutdown Proxmox node when all managed VMs are shut down");
         }
 
-        let running_vm_ids = proxmox_node.get_running_vm_ids().await?.unwrap_or_default();
-        for running_vm_id in running_vm_ids.into_iter() {
-            if !proxy_targets
-                .iter()
-                .any(|proxy_target| proxy_target.vm_id() == running_vm_id)
-            {
-                info!("Proxmox node is already running non-managed VM '{running_vm_id}', ignoring");
-                continue;
-            }
-
-            info!(
-                "Proxmox node is already running managed VM '{running_vm_id}', starting shutdown timer"
-            );
-
-            let vm_max_idle_duration = proxy_targets
-                .iter()
-                .find(|proxy_target| proxy_target.vm_id() == running_vm_id)
-                .and_then(|proxy_target| proxy_target.max_idle_duration())
-                .unwrap_or(max_idle_duration);
-            let active_vm = PwpActiveVm::new(running_vm_id, true, vm_max_idle_duration);
-            active_vms.lock().await.insert(running_vm_id, active_vm);
-        }
-
-        Ok(Arc::new(Self {
+        let manager = Arc::new(Self {
             proxmox_node,
             proxy_targets,
             active_node_future,
@@ -179,7 +165,15 @@ impl PwpManager {
             vm_start_timeout_duration,
             wake_on_lan_every_duration,
             wake_on_lan_attempts,
-        }))
+            active_vm_refresh_every_duration,
+            active_vm_refresh_timeout_duration,
+            last_active_vm_refresh,
+        });
+
+        // Establish the initial active VM state from the node.
+        manager.clone().refresh_active_vms().await?;
+
+        Ok(manager)
     }
 
     pub fn authenticate(self: Arc<Self>, peer_address: &SocketAddr) -> Result<(), PwpError> {
@@ -346,24 +340,33 @@ impl PwpManager {
                         warn!("Failed to shutdown VM '{active_vm_id}': {error}");
                     }
 
-                    let mut active_vm_guard = self.active_vms.lock().await;
-                    active_vm_guard.remove(&active_vm_id);
+                    let active_vms_empty = {
+                        let mut active_vm_guard = self.active_vms.lock().await;
+                        active_vm_guard.remove(&active_vm_id);
+                        active_vm_guard.is_empty()
+                    };
 
-                    if !active_vm_guard.is_empty() {
+                    if !active_vms_empty {
                         continue;
                     }
 
-                    if self.prevent_shutdown_when_non_managed_vms_active {
-                        match self.proxmox_node.get_running_vm_ids().await {
-                            Ok(Some(running_vm_ids)) if running_vm_ids.is_empty() => {}
-                            Err(error) => {
-                                warn!("Failed to get running VM ids: {error}");
-                                continue;
-                            }
-                            _ => {
+                    match self.clone().refresh_active_vms().await {
+                        Ok(Some(running_vm_ids)) if running_vm_ids.is_empty() => {}
+                        Ok(Some(_)) => {
+                            if self.prevent_shutdown_when_non_managed_vms_active {
                                 info!("Non-managed VMs are running, will not shutdown the Proxmox node");
                                 continue;
-                            },
+                            }
+
+                            info!("Non-managed VMs are running but shutdown prevention is off");
+                        }
+                        Ok(None) => {
+                            warn!("Failed to get running VM ids: node unreachable");
+                            continue;
+                        }
+                        Err(error) => {
+                            warn!("Failed to get running VM ids: {error}");
+                            continue;
                         }
                     }
 
@@ -373,6 +376,10 @@ impl PwpManager {
                 },
                 _ = active_vm.busy_notify().notified() => {
                     info!("Request received, stopping VM '{active_vm_id}' shutdown timer");
+                    continue;
+                }
+                _ = active_vm.external_shutdown_notify().notified() => {
+                    info!("VM '{active_vm_id}' shut down externally, stopping shutdown timer");
                     continue;
                 }
                 _ = self.active_vm_change_notify.notified() => {
@@ -385,6 +392,100 @@ impl PwpManager {
                 }
             }
         }
+    }
+
+    pub async fn handle_active_vm_refreshes(self: Arc<Self>) -> ! {
+        info!("Starting active VM refresh handler");
+
+        let mut refresh_interval = interval(self.active_vm_refresh_every_duration);
+
+        loop {
+            refresh_interval.tick().await;
+
+            let since_last_refresh =
+                Instant::now().duration_since(self.last_active_vm_refresh.as_instant());
+
+            if since_last_refresh < self.active_vm_refresh_timeout_duration {
+                continue;
+            }
+
+            match self.clone().refresh_active_vms().await {
+                Ok(Some(_)) => {}
+                Ok(None) => {
+                    debug!("Proxmox node is unreachable, skipping active VM refresh");
+                }
+                Err(error) => {
+                    warn!("Failed to refresh active VMs: {error}");
+                }
+            }
+        }
+    }
+
+    /// Queries the Proxmox API for running VMs and updates the active VMs cache.
+    ///
+    /// Adds managed VMs that are running but not tracked, and removes VMs that are
+    /// no longer running (alerting `external_shutdown_notify` on them). Returns the
+    /// list of running VM ids, or `None` if the node is unreachable.
+    async fn refresh_active_vms(
+        self: Arc<Self>,
+    ) -> Result<Option<Vec<u32>>, PwpError> {
+        let Some(running_vm_ids) = self.proxmox_node.get_running_vm_ids().await? else {
+            return Ok(None);
+        };
+
+        let running: BTreeSet<u32> = running_vm_ids.iter().copied().collect();
+
+        let mut changed = false;
+
+        {
+            let mut active_vm_guard = self.active_vms.lock().await;
+
+            let externally_shutdown_vm_ids = active_vm_guard
+                .keys()
+                .filter(|vm_id| !running.contains(vm_id))
+                .copied()
+                .collect::<Vec<_>>();
+
+            for vm_id in externally_shutdown_vm_ids {
+                if let Some(active_vm) = active_vm_guard.remove(&vm_id) {
+                    info!("VM '{vm_id}' was shut down externally, removing from active VMs");
+                    active_vm.external_shutdown_notify().notify_waiters();
+                    changed = true;
+                }
+            }
+
+            for vm_id in running_vm_ids.iter().copied() {
+                if active_vm_guard.contains_key(&vm_id) {
+                    continue;
+                }
+
+                let Some(proxy_target) = self
+                    .proxy_targets
+                    .iter()
+                    .find(|proxy_target| proxy_target.vm_id() == vm_id)
+                else {
+                    debug!("VM '{vm_id}' is running but is not managed, ignoring");
+                    continue;
+                };
+
+                info!("VM '{vm_id}' is running but not yet active, adding to active VMs");
+
+                let vm_max_idle_duration = proxy_target
+                    .max_idle_duration()
+                    .unwrap_or(self.max_idle_duration);
+                let active_vm = PwpActiveVm::new(vm_id, true, vm_max_idle_duration);
+                active_vm_guard.insert(vm_id, active_vm);
+                changed = true;
+            }
+        }
+
+        if changed {
+            self.active_vm_change_notify.notify_waiters();
+        }
+
+        self.last_active_vm_refresh.set_to_now();
+
+        Ok(Some(running_vm_ids))
     }
 
     pub async fn ensure_active_vm_for_target(
@@ -461,8 +562,8 @@ impl PwpManager {
             self.clone().ensure_active_node().await?;
 
             let running_vm_ids = self
-                .proxmox_node
-                .get_running_vm_ids()
+                .clone()
+                .refresh_active_vms()
                 .await?
                 .ok_or(PwpError::ProxmoxNodeStartTimedOut)?;
 
@@ -532,7 +633,7 @@ impl PwpManager {
                 while !vm_running {
                     select! {
                         _ = &mut vm_start_timeout => {
-                            let active_vm = match self.proxmox_node.get_running_vm_ids().await? {
+                            let active_vm = match self.clone().refresh_active_vms().await? {
                                 Some(running_vm_ids) if running_vm_ids.contains(&target_vm_id) => {
                                     info!("Failed to start VM '{target_vm_id}' but it reports as running, will try shutting it down");
 
@@ -612,7 +713,7 @@ impl PwpManager {
     }
 
     async fn start_node(self: Arc<Self>) -> Result<(), PwpError> {
-        let mut running_vm_ids = self.proxmox_node.get_running_vm_ids().await?;
+        let mut running_vm_ids = self.clone().refresh_active_vms().await?;
 
         if running_vm_ids.is_none() {
             info!("Proxmox node is not running, will send Wake-on-LAN packet(s) to wake it up");
@@ -633,7 +734,7 @@ impl PwpManager {
                     _ = sleep(self.reachability_check_delay_duration) => {}
                 }
 
-                running_vm_ids = self.proxmox_node.get_running_vm_ids().await?;
+                running_vm_ids = self.clone().refresh_active_vms().await?;
             }
         }
 
@@ -958,6 +1059,97 @@ mod tests {
             err(matches_pattern!(PwpError::ProxmoxNodeBusy))
         );
         start.assert_async().await;
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn refresh_active_vms_adds_new_managed_running_vm() -> Result<(), PwpError> {
+        let mut ctx = initialize_test_context(
+            "",
+            "",
+            &[("vm1", 1, ""), ("vm2", 2, "")],
+        )
+        .await?;
+        ctx.mock_running_vms(&[1]).await;
+        let manager = ctx.manager().await?;
+
+        ctx.mock_running_vms(&[1, 2]).await;
+
+        let running_vm_ids = manager.clone().refresh_active_vms().await?.unwrap();
+
+        assert_that!(running_vm_ids, elements_are![eq(&1), eq(&2)]);
+        let active_vm_ids = manager.active_vms.lock().await.keys().copied().collect::<Vec<_>>();
+        assert_that!(active_vm_ids, elements_are![eq(&1), eq(&2)]);
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn refresh_active_vms_ignores_new_non_managed_running_vm() -> Result<(), PwpError> {
+        let mut ctx = initialize_test_context("", "", &[("vm1", 1, "")]).await?;
+        ctx.mock_running_vms(&[1]).await;
+        let manager = ctx.manager().await?;
+
+        ctx.mock_running_vms(&[1, 99]).await;
+
+        let running_vm_ids = manager.clone().refresh_active_vms().await?.unwrap();
+
+        assert_that!(running_vm_ids, elements_are![eq(&1), eq(&99)]);
+        assert_that!(manager.active_vms.lock().await.keys().copied().collect::<Vec<_>>(), elements_are![eq(&1)]);
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn refresh_active_vms_removes_externally_stopped_vm_and_notifies() -> Result<(), PwpError> {
+        let mut ctx = initialize_test_context(
+            "",
+            "",
+            &[("vm1", 1, ""), ("vm2", 2, "")],
+        )
+        .await?;
+        ctx.mock_running_vms(&[1, 2]).await;
+        let manager = ctx.manager().await?;
+
+        let external_shutdown_waiter = {
+            let active_vm = manager.active_vms.lock().await[&2].clone();
+            tokio::spawn(async move { active_vm.external_shutdown_notify().notified().await })
+        };
+        tokio::task::yield_now().await;
+
+        ctx.mock_running_vms(&[1]).await;
+
+        let running_vm_ids = manager.clone().refresh_active_vms().await?.unwrap();
+
+        assert_that!(running_vm_ids, elements_are![eq(&1)]);
+        assert_that!(manager.active_vms.lock().await.keys().copied().collect::<Vec<_>>(), elements_are![eq(&1)]);
+        assert_that!(
+            tokio::time::timeout(Duration::from_secs(2), external_shutdown_waiter).await,
+            ok(anything())
+        );
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn refresh_active_vms_returns_none_when_node_unreachable() -> Result<(), PwpError> {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        drop(listener);
+
+        let ctx = initialize_test_context(
+            "",
+            &format!("base-url = \"{base_url}\""),
+            &[("vm1", 1, "")],
+        )
+        .await?;
+
+        let manager = ctx.manager().await?;
+
+        let result = manager.clone().refresh_active_vms().await?;
+
+        assert_that!(result, none());
 
         Ok(())
     }

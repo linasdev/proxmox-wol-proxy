@@ -187,6 +187,17 @@ wake-on-lan-every-secs = 30
 # window (attempts * interval).
 wake-on-lan-attempts = 3
 
+# Interval (seconds) between active VM refresh ticks. Each tick only performs a
+# fetch if the last running-VM fetch happened longer than
+# `active-vm-refresh-timeout-secs` ago.
+#   Default: 60
+active-vm-refresh-every-secs = 60
+
+# Maximum age (seconds) of the last running-VM fetch before the refresh handler
+# goes back to the Proxmox API.
+#   Default: 300
+active-vm-refresh-timeout-secs = 300
+
 
 # =============================================================================
 # [proxmox] — connection to the Proxmox VE node / API

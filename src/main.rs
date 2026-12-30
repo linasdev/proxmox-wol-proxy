@@ -65,6 +65,17 @@ async fn main() -> Result<(), PwpError> {
         }
     });
 
+    let active_vm_refresh_handler_join_handle = tokio::spawn({
+        let manager = manager.clone();
+        let cancellation_token = cancellation_token.clone();
+        async move {
+            select! {
+                _ = manager.handle_active_vm_refreshes() => {},
+                _ = cancellation_token.cancelled() => info!("Stopping active VM refresh handler"),
+            }
+        }
+    });
+
     let proxy_target_client = {
         let proxy_target_client_config =
             if let Some(root_certificate_path) = settings.client.tls_root_certificate_path {
@@ -159,6 +170,9 @@ async fn main() -> Result<(), PwpError> {
     vm_shutdown_handler_join_handle
         .await
         .expect("Failed to join with VM shutdown handler task");
+    active_vm_refresh_handler_join_handle
+        .await
+        .expect("Failed to join with active VM refresh handler task");
 
     Ok(())
 }

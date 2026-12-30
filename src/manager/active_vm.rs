@@ -17,6 +17,7 @@ pub struct PwpActiveVmInner {
     idle_since: AtomicUnsignedSecondInstant,
     idle_notify: Notify,
     busy_notify: Notify,
+    external_shutdown_notify: Notify,
     max_idle_duration: Duration,
 }
 
@@ -26,6 +27,7 @@ impl PwpActiveVm {
         let idle_since = AtomicUnsignedSecondInstant::now();
         let idle_notify = Notify::new();
         let busy_notify = Notify::new();
+        let external_shutdown_notify = Notify::new();
 
         if is_idle {
             idle_notify.notify_one();
@@ -37,6 +39,7 @@ impl PwpActiveVm {
             idle_since,
             idle_notify,
             busy_notify,
+            external_shutdown_notify,
             max_idle_duration,
         });
 
@@ -49,6 +52,10 @@ impl PwpActiveVm {
 
     pub fn busy_notify(&self) -> &Notify {
         &self.inner.busy_notify
+    }
+
+    pub fn external_shutdown_notify(&self) -> &Notify {
+        &self.inner.external_shutdown_notify
     }
 
     pub fn max_idle_duration(&self) -> Duration {
