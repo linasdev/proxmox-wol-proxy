@@ -16,6 +16,7 @@ use tokio::task::spawn_blocking;
 use tokio::time::Duration;
 use tokio_util::sync::CancellationToken;
 
+pub mod atomic_unsigned_second_instant;
 pub mod error;
 pub mod manager;
 pub mod proxmox;
