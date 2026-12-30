@@ -7,20 +7,20 @@ name: Pipeline
 #       -> release (manual dispatch only)
 #
 # Each stage only runs if every job of the previous stage succeeded:
-#   - push to master/develop: runs the checks, then publishes the image
-#     (version tag on master, rolling `dev` tag on develop).
-#   - pull_request: runs the checks only.
+#   - push to master/develop and manual dispatch on master/develop: runs the
+#     checks, then publishes the image (version tag on master; dev tag on
+#     develop), then scans.
+#   - pull_request: runs the checks and scans the PR-built image locally (no
+#     publish, no release).
 #   - workflow_dispatch (run it on develop): runs the full chain — checks,
-#     then publishes the version-tagged image, then releases: merges develop
-#     into master, tags, creates the GitHub Release, and bumps the version on
-#     develop. Because the image is published *before* the release job runs,
-#     a release can never happen without a fresh, scanned image of the exact
-#     code being released.
-#
+#     publishes the dev image, then releases: merges develop into master,
+#     dispatches the master pipeline (this same workflow) to build/test and
+#     publish the version-tagged image, tags the release, creates the GitHub
+#     Release and bumps the version on develop.
+
 # Note: pushes made with the workflow's GITHUB_TOKEN do not trigger workflow
-# runs on their own, so the release's merge/bump pushes do not start extra
-# pipeline runs — the version-tagged image was already published earlier in
-# the same dispatch run.
+# runs on their own, so the release job dispatches the master pipeline
+# explicitly (gh workflow run) instead of relying on the merge push to do it.
 
 on:
   push:
@@ -155,7 +155,7 @@ jobs:
   publish:
     name: Build & push Docker image
     needs: [lint, test, analyze, audit, deny]
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/develop')
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -183,22 +183,14 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Ensure the branch is publishable
-        run: |
-          case "${{ github.ref }}" in
-            refs/heads/master|refs/heads/develop) exit 0 ;;
-          esac
-          echo "::error::Publish only tags master (version) and develop (dev); refusing to run on ${{ github.ref }}"
-          exit 1
-
       - name: Docker metadata
         id: meta
         uses: docker/metadata-action@v6
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           tags: |
-            type=raw,value=${{ steps.version.outputs.version }},enable=${{ github.ref == 'refs/heads/master' || github.event_name == 'workflow_dispatch' }}
-            type=raw,value=dev,enable=${{ github.event_name == 'push' && github.ref == 'refs/heads/develop' }}
+            type=raw,value=${{ steps.version.outputs.version }},enable=${{ github.ref == 'refs/heads/master' }}
+            type=raw,value=dev,enable=${{ github.ref == 'refs/heads/develop' }}
 
       - name: Build and push
         id: build
@@ -234,15 +226,17 @@ jobs:
           TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
 
   # -------------------------------------------------------------- release --
-  # Manual only: runs after a successful publish + scan of the same run.
+  # Manual only, develop branch only: runs after a successful publish + scan
+  # of the same dispatch run.
   release:
     name: Release
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/develop'
     needs: [publish, scan]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: write
+      actions: write
     steps:
       - name: Checkout develop (full history)
         uses: actions/checkout@v7
@@ -300,6 +294,11 @@ jobs:
 
           gh release create "$version" --title "$version" --notes-file "$notes"
 
+      - name: Trigger master pipeline
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run pipeline.yml --ref master
+
       - name: Bump version on develop
         run: |
           IFS='.' read -r major minor patch <<< "${{ steps.version.outputs.version }}"
@@ -323,7 +322,8 @@ jobs:
           {
             echo "## Release ${{ steps.version.outputs.version }}"
             echo ""
-            echo "- Checks passed; published and scanned \`${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.version.outputs.version }}\`"
+            echo "- Published and scanned the dev image \`${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:dev\`"
+            echo "- Triggered the master pipeline to build/test and publish the versioned image \`${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.version.outputs.version }}\`"
             echo "- Merged \`develop\` into \`master\` and pushed tag \`${{ steps.version.outputs.version }}\`"
             echo "- Published the GitHub Release \`${{ steps.version.outputs.version }}\`"
             echo "- Bumped \`develop\` to the next version (\`${{ inputs.bump }}\`)"
