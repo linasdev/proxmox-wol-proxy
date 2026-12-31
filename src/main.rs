@@ -12,6 +12,7 @@ use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::Arc;
 use tokio::select;
+use tokio::signal;
 use tokio::task::spawn_blocking;
 use tokio::time::Duration;
 use tokio_util::sync::CancellationToken;
@@ -123,6 +124,15 @@ async fn main() -> Result<(), PwpError> {
             .map_err(PwpError::ProxyClientError)?
     };
 
+    let server_handle = axum_server::Handle::new();
+    let shutdown_handle = server_handle.clone();
+    let grace_period_sec = settings.server.shutdown_grace_period_sec;
+    let shutdown_task = tokio::spawn(async move {
+        shutdown_signal().await;
+        info!("Shutdown signal received, draining connections");
+        shutdown_handle.graceful_shutdown(Some(Duration::from_secs(grace_period_sec)));
+    });
+
     let server_future = async move {
         let app = Router::new()
             .fallback(service::handle_request)
@@ -151,11 +161,13 @@ async fn main() -> Result<(), PwpError> {
                 .await?;
 
                 axum_server::bind_rustls(address, tls_config)
+                    .handle(server_handle)
                     .serve(app.into_make_service_with_connect_info::<SocketAddr>())
                     .await?
             }
             (None, None) => {
                 axum_server::bind(address)
+                    .handle(server_handle)
                     .serve(app.into_make_service_with_connect_info::<SocketAddr>())
                     .await?
             }
@@ -165,8 +177,11 @@ async fn main() -> Result<(), PwpError> {
         Ok(())
     };
 
-    server_future.await?;
+    let server_result = server_future.await;
+    shutdown_task.abort();
     cancellation_token.cancel();
+    server_result?;
+
     vm_shutdown_handler_join_handle
         .await
         .expect("Failed to join with VM shutdown handler task");
@@ -175,6 +190,31 @@ async fn main() -> Result<(), PwpError> {
         .expect("Failed to join with active VM refresh handler task");
 
     Ok(())
+}
+
+/// Waits for SIGINT or SIGTERM.
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        signal::ctrl_c()
+            .await
+            .expect("Failed to install Ctrl+C handler");
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        signal::unix::signal(signal::unix::SignalKind::terminate())
+            .expect("Failed to install SIGTERM handler")
+            .recv()
+            .await;
+    };
+
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    select! {
+        _ = ctrl_c => {},
+        _ = terminate => {},
+    }
 }
 
 fn load_root_certificate_store(path: &PathBuf) -> Result<RootCertStore, PwpError> {
