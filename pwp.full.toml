@@ -111,6 +111,21 @@ proxy-client-timeout-ms = 300000
 # it — and the defaults shown below apply.
 [manager]
 
+# --- Direct mode (no reverse proxy required) ---------------------------------
+# When true, the `X-Proxy-URL` and `X-Proxy-Target` request headers are ignored
+# entirely. Every request is handled by the single configured target, which
+# uses its configured `default-url` (requests may not select a target or URL).
+# Because target selection is impossible, the configuration must contain
+# exactly one [[targets]] entry — startup fails otherwise.
+#
+# This makes the service usable directly, without a reverse proxy in front:
+# no proxy is needed to inject the headers. Note it does NOT add authentication
+# or authorization — anyone who can reach the listener can still trigger the
+# single target and start its VM. Bind to loopback or a trusted network
+# (or set trusted-proxy-addresses) as appropriate.
+#   Default: false
+# direct-mode = false
+
 # --- Optional allow-list of trusted reverse-proxy IP addresses --------------
 # If set, only requests whose peer IP appears in this list are accepted; all
 # others are rejected with 403 (AccessDenied). If unset, every peer is allowed.

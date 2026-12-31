@@ -4,6 +4,9 @@ use serde::Deserialize;
 #[serde(rename_all = "kebab-case")]
 pub struct PwpManagerSettings {
     #[serde(default)]
+    pub direct_mode: bool,
+
+    #[serde(default)]
     pub trusted_proxy_addresses: Option<Vec<String>>,
 
     #[serde(default)]
@@ -49,6 +52,7 @@ pub struct PwpManagerSettings {
 impl Default for PwpManagerSettings {
     fn default() -> Self {
         Self {
+            direct_mode: false,
             trusted_proxy_addresses: None,
             mutually_exclusive_vm_ids: Vec::new(),
             treat_non_managed_vms_as_mutually_exclusive:

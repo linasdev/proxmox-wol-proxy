@@ -138,6 +138,7 @@ mod tests {
         assert_that!(settings.client.proxy_client_timeout_ms, eq(300_000));
 
         let manager = &settings.manager;
+        assert_that!(manager.direct_mode, is_false());
         assert_that!(manager.trusted_proxy_addresses, none());
         assert_that!(manager.mutually_exclusive_vm_ids, is_empty());
         assert_that!(
@@ -207,6 +208,14 @@ mod tests {
         assert_that!(target.should_proxy, is_false());
         assert_that!(target.preserve_host_header, is_true());
         assert_that!(target.default_url.as_deref(), eq(Some("https://vm1")));
+    }
+
+    #[gtest]
+    fn parses_direct_mode_override() {
+        let toml = MINIMAL.replace("[proxmox]", "[manager]\ndirect-mode = true\n\n[proxmox]");
+        let settings = parse(&toml).unwrap();
+
+        assert_that!(settings.manager.direct_mode, is_true());
     }
 
     #[gtest]

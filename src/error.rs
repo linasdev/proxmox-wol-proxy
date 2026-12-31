@@ -40,6 +40,8 @@ pub enum PwpError {
     MissingProxyTargetUrlHost,
     MissingProxyUrl,
     MissingOrDuplicateProxyTargetHeader,
+    DuplicateProxyUrlHeader,
+    DirectModeRequiresExactlyOneTarget(usize),
     ProxmoxNodeStartTimedOut,
     ProxmoxNodeBusy,
     AccessDenied,
@@ -117,6 +119,15 @@ impl Display for PwpError {
             PwpError::MissingOrDuplicateProxyTargetHeader => {
                 write!(fmt, "Missing or duplicate proxy target header")
             }
+            PwpError::DuplicateProxyUrlHeader => {
+                write!(fmt, "Duplicate proxy URL header")
+            }
+            PwpError::DirectModeRequiresExactlyOneTarget(count) => {
+                write!(
+                    fmt,
+                    "Direct mode requires exactly one target, found {count}"
+                )
+            }
             PwpError::ProxmoxNodeStartTimedOut => write!(fmt, "Proxmox node start timed out"),
             PwpError::ProxmoxNodeBusy => write!(fmt, "Proxmox node is busy"),
             PwpError::AccessDenied => write!(fmt, "Access denied"),
@@ -152,7 +163,8 @@ impl IntoResponse for PwpError {
             | PwpError::InvalidProxyTargetUrl(_)
             | PwpError::InvalidMacAddress(_)
             | PwpError::InvalidBroadcastAddress(_)
-            | PwpError::MissingProxyTargetUrlHost => (
+            | PwpError::MissingProxyTargetUrlHost
+            | PwpError::DirectModeRequiresExactlyOneTarget(_) => (
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "Server is misconfigured".to_string(),
             ),
@@ -172,6 +184,10 @@ impl IntoResponse for PwpError {
             PwpError::MissingOrDuplicateProxyTargetHeader => (
                 StatusCode::BAD_REQUEST,
                 "Missing or duplicate 'X-Proxy-Target' header".to_string(),
+            ),
+            PwpError::DuplicateProxyUrlHeader => (
+                StatusCode::BAD_REQUEST,
+                "Duplicate 'X-Proxy-URL' header".to_string(),
             ),
             PwpError::MissingProxyTarget(_) => {
                 (StatusCode::NOT_FOUND, "Proxy target not found".to_string())
