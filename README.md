@@ -19,6 +19,31 @@ cp pwp.full.toml pwp.toml      # every option, fully documented, with defaults s
 
 `pwp.toml` is git-ignored because it will contain your real secrets.
 
+## QEMU guest agent
+
+The QEMU guest agent is required for this service to work. It is the only way the proxy can check whether a VM is actually UP (via the `agent/ping` endpoint), so without it the service cannot determine whether an application inside the VM has finished starting.
+
+By default, the guest agent starts before your applications, which can make the agent report the VM as running before the application is actually ready. To defer the agent until after your applications are started, create a systemd drop-in:
+
+```sh
+sudo systemctl edit qemu-guest-agent.service
+```
+
+This creates `/etc/systemd/system/qemu-guest-agent.service.d/override.conf`. Set it to make the guest agent start after your applications (adjust the service names to your setup):
+
+```ini
+[Unit]
+After=docker.service
+After=nginx.service
+```
+
+Then reload systemd and restart the agent so the ordering takes effect:
+
+```sh
+sudo systemctl daemon-reload
+sudo systemctl restart qemu-guest-agent
+```
+
 ## Enabling WoL on Proxmox
 
 To enable Wake-on-LAN on a Proxmox host, you must configure the network interface to enable WoL. Add the following to `/etc/network/interfaces` (replace `nic0` with your actual interface name):
