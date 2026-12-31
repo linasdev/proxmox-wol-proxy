@@ -41,6 +41,7 @@ pub struct PwpManager {
     active_vm_change_notify: Notify,
     pending_shutdown_vms: Arc<Mutex<BTreeSet<u32>>>,
 
+    direct_mode: bool,
     trusted_proxy_addresses: Option<Vec<IpAddr>>,
     mutually_exclusive_vm_ids: Vec<Vec<u32>>,
     treat_non_managed_vms_as_mutually_exclusive: bool,
@@ -62,6 +63,7 @@ impl PwpManager {
     pub async fn new(settings: PwpSettings) -> Result<Arc<Self>, PwpError> {
         info!("Starting Proxmox Wake-on-LAN proxy manager");
 
+        let direct_mode = settings.manager.direct_mode;
         let proxmox_node = PwpProxmoxNode::new(settings.proxmox)?;
         let proxy_targets = settings
             .targets
@@ -69,6 +71,16 @@ impl PwpManager {
             .map(PwpProxyTarget::new)
             .map(Arc::new)
             .collect::<Vec<_>>();
+
+        if direct_mode && proxy_targets.len() != 1 {
+            return Err(PwpError::DirectModeRequiresExactlyOneTarget(
+                proxy_targets.len(),
+            ));
+        }
+
+        if direct_mode {
+            info!("Direct mode enabled, will ignore 'X-Proxy-URL' and 'X-Proxy-Target' headers");
+        }
 
         let mut max_idle_durations_by_vm_id = BTreeMap::new();
         for proxy_target in proxy_targets.iter() {
@@ -164,6 +176,7 @@ impl PwpManager {
             active_vm_change_notify,
             pending_shutdown_vms,
 
+            direct_mode,
             trusted_proxy_addresses,
             mutually_exclusive_vm_ids,
             treat_non_managed_vms_as_mutually_exclusive,
@@ -203,6 +216,14 @@ impl PwpManager {
         self: Arc<Self>,
         request: &Request<Body>,
     ) -> Result<Arc<PwpProxyTarget>, PwpError> {
+        if self.direct_mode {
+            if request.headers().contains_key("X-Proxy-Target") {
+                warn!("Direct mode enabled, ignoring 'X-Proxy-Target' header");
+            }
+
+            return Ok(self.proxy_targets[0].clone());
+        }
+
         let target_headers = request
             .headers()
             .get_all("X-Proxy-Target")
@@ -260,16 +281,33 @@ impl PwpManager {
         request: &Request<Body>,
         proxy_target: Arc<PwpProxyTarget>,
     ) -> Result<Option<Url>, PwpError> {
-        let header_url = request
-            .headers()
-            .get("X-Proxy-URL")
-            .map(|header_value| {
-                header_value
-                    .to_str()
-                    .map_err(Arc::new)
-                    .map_err(PwpError::InvalidProxyUrlHeader)
-            })
-            .transpose()?;
+        let header_url = if self.direct_mode {
+            if request.headers().contains_key("X-Proxy-URL") {
+                warn!("Direct mode enabled, ignoring 'X-Proxy-URL' header");
+            }
+
+            None
+        } else {
+            let url_headers = request
+                .headers()
+                .get_all("X-Proxy-URL")
+                .into_iter()
+                .collect::<Vec<_>>();
+
+            if url_headers.len() > 1 {
+                return Err(PwpError::DuplicateProxyUrlHeader);
+            }
+
+            url_headers
+                .first()
+                .map(|url_header| {
+                    url_header
+                        .to_str()
+                        .map_err(Arc::new)
+                        .map_err(PwpError::InvalidProxyUrlHeader)
+                })
+                .transpose()?
+        };
 
         if !proxy_target.should_proxy() {
             debug!(
@@ -841,6 +879,53 @@ mod tests {
             .find(|proxy_target| proxy_target.vm_id() == vm_id)
             .unwrap()
             .clone()
+    }
+
+    #[tokio::test]
+    async fn direct_mode_rejects_multiple_targets() -> Result<(), PwpError> {
+        let mut ctx =
+            initialize_test_context("direct-mode = true", "", &[("vm1", 1, ""), ("vm2", 2, "")])
+                .await?;
+        ctx.mock_running_vms(&[]).await;
+
+        let result = ctx.manager().await;
+
+        assert_that!(
+            discard(result),
+            err(matches_pattern!(
+                PwpError::DirectModeRequiresExactlyOneTarget(eq(&2))
+            ))
+        );
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn direct_mode_ignores_proxy_target_and_proxy_url_headers() -> Result<(), PwpError> {
+        let mut ctx = initialize_test_context(
+            "direct-mode = true",
+            "",
+            &[("vm1", 1, "default-url = \"http://vm1.example\"")],
+        )
+        .await?;
+        ctx.mock_running_vms(&[]).await;
+        let manager = ctx.manager().await?;
+
+        let request = Request::builder()
+            .method("GET")
+            .uri("http://ignored.example/path?q=1")
+            .header("X-Proxy-Target", "vm2")
+            .header("X-Proxy-URL", "http://evil.example/")
+            .body(Body::empty())
+            .unwrap();
+
+        let target = manager.clone().choose_proxy_target(&request)?;
+        assert_that!(target.name(), eq("vm1"));
+
+        let url = manager.clone().choose_proxy_url(&request, target)?.unwrap();
+        assert_that!(url.as_str(), eq("http://vm1.example/path?q=1"));
+
+        Ok(())
     }
 
     #[tokio::test]
