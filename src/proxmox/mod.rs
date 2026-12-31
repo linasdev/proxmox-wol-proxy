@@ -16,6 +16,12 @@ use tokio::time::Duration;
 pub mod certificate_verifier;
 pub mod settings;
 
+#[derive(Debug, Clone)]
+pub struct PwpTaskStatus {
+    pub status: String,
+    pub exitstatus: Option<String>,
+}
+
 pub struct PwpProxmoxNode {
     node_name: String,
     mac_address: MacAddr,
@@ -174,10 +180,11 @@ impl PwpProxmoxNode {
         Ok(())
     }
 
-    pub async fn shutdown_vm(&self, vm_id: u32) -> Result<(), PwpError> {
+    pub async fn shutdown_vm(&self, vm_id: u32) -> Result<String, PwpError> {
         info!("Shutting down VM: {vm_id}");
 
-        self.proxmox_client
+        let response = self
+            .proxmox_client
             .post(format!(
                 "{}/api2/json/nodes/{}/qemu/{vm_id}/status/shutdown",
                 self.base_url, self.node_name
@@ -186,12 +193,72 @@ impl PwpProxmoxNode {
             .send()
             .await
             .map_err(Arc::new)
-            .map_err(PwpError::ProxmoxClientError)?
+            .map_err(PwpError::ProxmoxClientError)?;
+
+        let response = response
             .error_for_status()
             .map_err(Arc::new)
             .map_err(PwpError::ProxmoxClientError)?;
 
-        Ok(())
+        let body = response.text().await.map_err(Arc::new).map_err(PwpError::ProxmoxClientError)?;
+        let body_value: Value = serde_json::from_str(body.as_str())?;
+
+        let upid = body_value
+            .get("data")
+            .and_then(Value::as_str)
+            .ok_or_else(|| PwpError::InvalidProxmoxResponse(body.clone()))?;
+
+        Ok(upid.to_string())
+    }
+
+    pub async fn get_task_status(&self, upid: &str) -> Result<Option<PwpTaskStatus>, PwpError> {
+        info!("Querying Proxmox node for task status: {upid}");
+
+        let request = self.proxmox_client.get(format!(
+            "{}/api2/json/nodes/{}/tasks/{}/status",
+            self.base_url, self.node_name, upid
+        ));
+
+        match request.send().await {
+            Ok(response) if response.status().is_success() => {
+                let body = response
+                    .text()
+                    .await
+                    .map_err(Arc::new)
+                    .map_err(PwpError::ProxmoxClientError)?;
+                let body_value: Value = serde_json::from_str(body.as_str())?;
+
+                let data = body_value
+                    .get("data")
+                    .and_then(Value::as_object)
+                    .ok_or_else(|| PwpError::InvalidProxmoxResponse(body.clone()))?;
+
+                let status = data
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| PwpError::InvalidProxmoxResponse(body.clone()))?;
+
+                Ok(Some(PwpTaskStatus {
+                    status: status.to_string(),
+                    exitstatus: data
+                        .get("exitstatus")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                }))
+            }
+            Ok(response) => {
+                let response = response
+                    .error_for_status()
+                    .map_err(Arc::new)
+                    .map_err(PwpError::ProxmoxClientError)?;
+                Err(PwpError::NonSuccessProxmoxResponse(
+                    response.status(),
+                    response.text().await.ok(),
+                ))
+            }
+            Err(error) if error.is_connect() || error.is_timeout() => Ok(None),
+            Err(error) => Err(PwpError::ProxmoxClientError(Arc::new(error))),
+        }
     }
 
     pub async fn shutdown(&self) -> Result<(), PwpError> {
@@ -479,20 +546,93 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn shutdown_vm_posts_to_shutdown_endpoint() -> Result<(), PwpError> {
+    async fn shutdown_vm_posts_to_shutdown_endpoint_and_returns_upid() -> Result<(), PwpError> {
         let mut ctx = context().await?;
         let mock = ctx
             .server
             .mock("POST", "/api2/json/nodes/node/qemu/101/status/shutdown")
             .with_body("{}")
+            .with_status(200)
+            .with_body(r#"{"data": "UPID:node:00001234:00001234:00000000:qemu:101:shutdown:admin@pam:", "status": "success"}"#)
             .expect(1)
             .create_async()
             .await;
 
         let result = ctx.node()?.shutdown_vm(101).await;
 
-        assert_that!(result, ok(anything()));
+        assert_that!(
+            result,
+            ok(eq("UPID:node:00001234:00001234:00000000:qemu:101:shutdown:admin@pam:"))
+        );
         mock.assert_async().await;
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn shutdown_vm_rejects_response_without_upid() -> Result<(), PwpError> {
+        let mut ctx = context().await?;
+        ctx.server
+            .mock("POST", "/api2/json/nodes/node/qemu/101/status/shutdown")
+            .with_status(200)
+            .with_body(r#"{"status": "success"}"#)
+            .expect(1)
+            .create_async()
+            .await;
+
+        let result = ctx.node()?.shutdown_vm(101).await;
+
+        assert_that!(
+            result,
+            err(matches_pattern!(PwpError::InvalidProxmoxResponse(_)))
+        );
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn get_task_status_parses_status_and_exitstatus() -> Result<(), PwpError> {
+        let mut ctx = context().await?;
+        let upid = "UPID:node:00001234:00001234:00000000:qemu:101:shutdown:admin@pam:";
+        let mock = ctx
+            .server
+            .mock("GET", "/api2/json/nodes/node/tasks/UPID:node:00001234:00001234:00000000:qemu:101:shutdown:admin@pam:/status")
+            .with_status(200)
+            .with_body(r#"{"data": {"upid": "UPID:node:00001234:00001234:00000000:qemu:101:shutdown:admin@pam:", "status": "stopped", "exitstatus": "OK"}, "status": "success"}"#)
+            .expect(1)
+            .create_async()
+            .await;
+
+        let result = ctx.node()?.get_task_status(upid).await;
+
+        let task_status = result?.expect("expected task status");
+        assert_that!(task_status.status, eq("stopped"));
+        assert_that!(task_status.exitstatus.as_deref(), eq(Some("OK")));
+        mock.assert_async().await;
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn get_task_status_rejects_invalid_body() -> Result<(), PwpError> {
+        let mut ctx = context().await?;
+        ctx.server
+            .mock("GET", "/api2/json/nodes/node/tasks/UPID:node:00001234:00001234:00000000:qemu:101:shutdown:admin@pam:/status")
+            .with_status(200)
+            .with_body(r#"{"data": "not-an-object"}"#)
+            .expect(1)
+            .create_async()
+            .await;
+
+        let result = ctx
+            .node()?
+            .get_task_status("UPID:node:00001234:00001234:00000000:qemu:101:shutdown:admin@pam:")
+            .await;
+
+        assert_that!(
+            result,
+            err(matches_pattern!(PwpError::InvalidProxmoxResponse(_)))
+        );
 
         Ok(())
     }

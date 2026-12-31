@@ -39,6 +39,7 @@ pub struct PwpManager {
     active_vm_futures: Arc<Mutex<BTreeMap<u32, PwpActiveVmFuture<'static>>>>,
     active_vms: Arc<Mutex<BTreeMap<u32, PwpActiveVm>>>,
     active_vm_change_notify: Notify,
+    pending_shutdown_vms: Arc<Mutex<BTreeSet<u32>>>,
 
     trusted_proxy_addresses: Option<Vec<IpAddr>>,
     mutually_exclusive_vm_ids: Vec<Vec<u32>>,
@@ -52,6 +53,8 @@ pub struct PwpManager {
     wake_on_lan_attempts: u32,
     active_vm_refresh_every_duration: Duration,
     active_vm_refresh_timeout_duration: Duration,
+    post_shutdown_check_every_duration: Duration,
+    post_shutdown_check_timeout_duration: Duration,
     last_active_vm_refresh: AtomicUnsignedSecondInstant,
 }
 
@@ -84,6 +87,7 @@ impl PwpManager {
         let active_vm_futures = Arc::new(Mutex::new(BTreeMap::new()));
         let active_vms = Arc::new(Mutex::new(BTreeMap::new()));
         let active_vm_change_notify = Notify::new();
+        let pending_shutdown_vms = Arc::new(Mutex::new(BTreeSet::new()));
 
         let settings = settings.manager;
 
@@ -116,6 +120,10 @@ impl PwpManager {
             Duration::from_secs(settings.active_vm_refresh_every_secs);
         let active_vm_refresh_timeout_duration =
             Duration::from_secs(settings.active_vm_refresh_timeout_secs);
+        let post_shutdown_check_every_duration =
+            Duration::from_secs(settings.post_shutdown_check_every_sec);
+        let post_shutdown_check_timeout_duration =
+            Duration::from_secs(settings.post_shutdown_check_timeout_sec);
         let last_active_vm_refresh = AtomicUnsignedSecondInstant::now();
 
         info!(
@@ -154,6 +162,7 @@ impl PwpManager {
             active_vm_futures,
             active_vms,
             active_vm_change_notify,
+            pending_shutdown_vms,
 
             trusted_proxy_addresses,
             mutually_exclusive_vm_ids,
@@ -167,6 +176,8 @@ impl PwpManager {
             wake_on_lan_attempts,
             active_vm_refresh_every_duration,
             active_vm_refresh_timeout_duration,
+            post_shutdown_check_every_duration,
+            post_shutdown_check_timeout_duration,
             last_active_vm_refresh,
         });
 
@@ -336,8 +347,8 @@ impl PwpManager {
 
             select! {
                 _ = sleep_until(active_vm_shutdown_at) => {
-                    if let Err(error) = self.proxmox_node.shutdown_vm(active_vm_id).await {
-                        warn!("Failed to shutdown VM '{active_vm_id}': {error}");
+                    if let Err(error) = self.shutdown_vm(active_vm_id).await {
+                        warn!("Failed to shut down VM '{active_vm_id}': {error}");
                     }
 
                     let active_vms_empty = {
@@ -432,6 +443,7 @@ impl PwpManager {
         };
 
         let running: BTreeSet<u32> = running_vm_ids.iter().copied().collect();
+        let pending_shutdown_vms = self.pending_shutdown_vms.lock().await.clone();
 
         let mut changed = false;
 
@@ -454,6 +466,11 @@ impl PwpManager {
 
             for vm_id in running_vm_ids.iter().copied() {
                 if active_vm_guard.contains_key(&vm_id) {
+                    continue;
+                }
+
+                if pending_shutdown_vms.contains(&vm_id) {
+                    debug!("VM '{vm_id}' is pending shutdown, skipping activation");
                     continue;
                 }
 
@@ -685,6 +702,44 @@ impl PwpManager {
 
             Ok(ongoing_request_guard)
         }
+    }
+
+    async fn shutdown_vm(&self, vm_id: u32) -> Result<(), PwpError> {
+        self.pending_shutdown_vms.lock().await.insert(vm_id);
+        let upid = self.proxmox_node.shutdown_vm(vm_id).await?;
+
+        // Wait until the shutdown task completes before proceeding.
+        let wait_deadline = Instant::now() + self.post_shutdown_check_timeout_duration;
+
+        loop {
+            sleep(self.post_shutdown_check_every_duration).await;
+
+            if Instant::now() >= wait_deadline {
+                warn!("Timed out waiting for VM '{vm_id}' to shut down");
+                break;
+            }
+
+            match self.proxmox_node.get_task_status(&upid).await? {
+                Some(task_status) if task_status.status == "stopped" => {
+                    if task_status.exitstatus.as_deref() != Some("OK") {
+                        warn!(
+                            "VM '{vm_id}' shutdown task did not complete cleanly: exitstatus = {:?}",
+                            task_status.exitstatus
+                        );
+                    }
+                    break;
+                }
+                Some(_) => {}
+                None => {
+                    warn!("Proxmox node unreachable while waiting for VM '{vm_id}' to shut down");
+                    break;
+                }
+            }
+        }
+
+        self.pending_shutdown_vms.lock().await.remove(&vm_id);
+
+        Ok(())
     }
 
     async fn ensure_active_node(self: Arc<Self>) -> Result<(), PwpError> {
