@@ -60,6 +60,11 @@ listen-address = "127.0.0.1"
 # Point your reverse proxy here.
 listen-port = 8080
 
+# Seconds to wait for in-flight connections to drain before forcing shutdown
+# of the listener when a shutdown signal (SIGINT/SIGTERM) is received.
+#   Default: 30
+# shutdown-grace-period-sec = 30
+
 # --- Optional TLS for the listener (server-side) ---------------------------
 # Enables TLS on the incoming listener. Both paths must be set together;
 # setting only one is a fatal configuration error

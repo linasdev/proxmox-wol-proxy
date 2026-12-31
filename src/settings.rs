@@ -29,6 +29,9 @@ pub struct PwpServerSettings {
     #[serde(default = "default_listen_port")]
     pub listen_port: u16,
 
+    #[serde(default = "default_shutdown_grace_period_sec")]
+    pub shutdown_grace_period_sec: u64,
+
     #[serde(default)]
     pub tls_certificate_chain_path: Option<PathBuf>,
 
@@ -41,6 +44,7 @@ impl Default for PwpServerSettings {
         Self {
             listen_address: default_listen_address(),
             listen_port: default_listen_port(),
+            shutdown_grace_period_sec: default_shutdown_grace_period_sec(),
             tls_certificate_chain_path: None,
             tls_private_key_path: None,
         }
@@ -81,6 +85,10 @@ fn default_listen_address() -> String {
 
 fn default_listen_port() -> u16 {
     8080
+}
+
+fn default_shutdown_grace_period_sec() -> u64 {
+    30
 }
 
 fn default_proxy_client_connect_timeout_ms() -> u64 {
@@ -124,6 +132,7 @@ mod tests {
 
         assert_that!(settings.server.listen_address, eq("127.0.0.1"));
         assert_that!(settings.server.listen_port, eq(8080));
+        assert_that!(settings.server.shutdown_grace_period_sec, eq(30));
         assert_that!(settings.client.tls_root_certificate_path, none());
         assert_that!(settings.client.proxy_client_connect_timeout_ms, eq(5000));
         assert_that!(settings.client.proxy_client_timeout_ms, eq(300_000));
