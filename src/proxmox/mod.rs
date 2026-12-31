@@ -200,7 +200,11 @@ impl PwpProxmoxNode {
             .map_err(Arc::new)
             .map_err(PwpError::ProxmoxClientError)?;
 
-        let body = response.text().await.map_err(Arc::new).map_err(PwpError::ProxmoxClientError)?;
+        let body = response
+            .text()
+            .await
+            .map_err(Arc::new)
+            .map_err(PwpError::ProxmoxClientError)?;
         let body_value: Value = serde_json::from_str(body.as_str())?;
 
         let upid = body_value
@@ -562,7 +566,9 @@ mod tests {
 
         assert_that!(
             result,
-            ok(eq("UPID:node:00001234:00001234:00000000:qemu:101:shutdown:admin@pam:"))
+            ok(eq(
+                "UPID:node:00001234:00001234:00000000:qemu:101:shutdown:admin@pam:"
+            ))
         );
         mock.assert_async().await;
 
