@@ -198,6 +198,15 @@ active-vm-refresh-every-secs = 60
 #   Default: 300
 active-vm-refresh-timeout-secs = 300
 
+# Interval (seconds) between checks for a shut-down VM once a shutdown is issued,
+# used to wait until the VM is actually fully off before proceeding.
+#   Default: 5
+post-shutdown-check-every-sec = 5
+
+# Maximum age (seconds) of the post-shutdown wait before giving up.
+#   Default: 120
+post-shutdown-check-timeout-sec = 120
+
 
 # =============================================================================
 # [proxmox] — connection to the Proxmox VE node / API
