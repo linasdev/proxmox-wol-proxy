@@ -23,7 +23,8 @@ pub async fn handle_request(
         .get_all(PROXY_AUTHORIZATION)
         .iter()
         .collect();
-    state.root_authenticator
+    state
+        .root_authenticator
         .clone()
         .authenticate(proxy_authorization_header_values)?;
 
