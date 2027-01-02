@@ -1,3 +1,4 @@
+use crate::authentication::settings::PwpAuthenticationSettings;
 use crate::manager::settings::PwpManagerSettings;
 use crate::proxmox::settings::PwpProxmoxSettings;
 use crate::target::settings::PwpTargetSettings;
@@ -12,6 +13,9 @@ pub struct PwpSettings {
 
     #[serde(default)]
     pub client: PwpClientSettings,
+
+    #[serde(default)]
+    pub authentication: Option<PwpAuthenticationSettings>,
 
     #[serde(default)]
     pub manager: PwpManagerSettings,
@@ -102,6 +106,9 @@ fn default_proxy_client_timeout_ms() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::authentication::settings::{
+        PwpAuthenticationMethod, PwpStaticTokenAuthenticationSettings,
+    };
     use config::{Config, FileFormat};
     use googletest::prelude::*;
 
@@ -136,6 +143,7 @@ mod tests {
         assert_that!(settings.client.tls_root_certificate_path, none());
         assert_that!(settings.client.proxy_client_connect_timeout_ms, eq(5000));
         assert_that!(settings.client.proxy_client_timeout_ms, eq(300_000));
+        assert_that!(settings.authentication, none());
 
         let manager = &settings.manager;
         assert_that!(manager.direct_mode, is_false());
@@ -228,6 +236,35 @@ mod tests {
 
         assert_that!(settings.client.proxy_client_connect_timeout_ms, eq(0));
         assert_that!(settings.client.proxy_client_timeout_ms, eq(42));
+    }
+
+    #[gtest]
+    fn parses_authentication_static_token_hash_override() {
+        let toml = MINIMAL.replace(
+            "[proxmox]",
+            "[authentication]\nmethod = \"static-token\"\n\n[authentication.static-token]\nhash = \"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\"\n\n[proxmox]",
+        );
+        let settings = parse(&toml).unwrap();
+
+        assert_that!(
+            settings.authentication,
+            matches_pattern!(Some(matches_pattern!(PwpAuthenticationSettings {
+                method: eq(&PwpAuthenticationMethod::StaticToken),
+                static_token: some(matches_pattern!(PwpStaticTokenAuthenticationSettings {
+                    hash: eq("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+                }))
+            })))
+        );
+    }
+
+    #[gtest]
+    fn rejects_unknown_auth_method() {
+        let toml = MINIMAL.replace(
+            "[proxmox]",
+            "[authentication]\nmethod = \"oauth2\"\n\n[proxmox]",
+        );
+
+        assert_that!(parse(&toml), err(anything()));
     }
 
     #[gtest]

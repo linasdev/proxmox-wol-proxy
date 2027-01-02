@@ -9,11 +9,27 @@ To run the service without a reverse proxy in front, set `direct-mode = true` in
 In that mode the `X-Proxy-URL` and `X-Proxy-Target` headers are ignored,
 requests are always handled by the single configured target (using its `default-url`),
 and exactly one `[[targets]]` entry is required at startup.
-This removes the need for a reverse proxy to inject those headers — it does not add authentication,
-so still bind to loopback or a trusted network.
+This removes the need for a reverse proxy to inject those headers. It does not add authentication,
+so still bind to loopback or a trusted network — or enable bearer token authentication below.
 
 ### Example setup
 WAN ↔ Nginx (on the proxy host) ↔ Proxmox Wake-on-LAN proxy (on the proxy host) ↔ Proxmox node (on a separate host)
+
+## Authentication
+Set `method = "static-token"` in the `[authentication]` section and `hash` in `[authentication.static-token]` to require every incoming request to carry a
+`Proxy-Authorization: Bearer <token>` header. When `method` is not set, no authentication is applied.
+When `method = "static-token"` is set, the `[authentication.static-token]` section (and its required `hash` field) must be present. Requests without a matching token are
+rejected with `407 Proxy Authentication Required` (with a `Proxy-Authenticate: Bearer` header).
+The stored value must be a SHA-256 hash of the token — never the raw token —
+as a 64-character lowercase hex string. The hash is validated at startup; a
+malformed one is a fatal configuration error. Generate one e.g. with:
+
+```sh
+printf '%s' <token> | sha256sum
+```
+
+When unset, authentication is disabled. You can also supply the hash via the
+`PWP_AUTHENTICATION__STATIC_TOKEN__HASH` environment variable instead of writing it into `pwp.toml`.
 
 ## Configuration
 The application reads its configuration from `pwp.toml` in its working directory.
