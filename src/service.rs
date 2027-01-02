@@ -1,6 +1,7 @@
 use crate::PwpState;
 use axum::extract::{ConnectInfo, Request, State};
 use axum::http::StatusCode;
+use axum::http::header::PROXY_AUTHORIZATION;
 use axum::response::IntoResponse;
 use log::info;
 use std::net::SocketAddr;
@@ -16,6 +17,16 @@ pub async fn handle_request(
         request.uri(),
         request.version()
     );
+
+    let proxy_authorization_header_values = request
+        .headers()
+        .get_all(PROXY_AUTHORIZATION)
+        .iter()
+        .collect();
+    state
+        .root_authenticator
+        .clone()
+        .authenticate(proxy_authorization_header_values)?;
 
     let manager = state.manager;
 

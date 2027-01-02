@@ -203,7 +203,7 @@ impl PwpManager {
     pub fn authenticate(self: Arc<Self>, peer_address: &SocketAddr) -> Result<(), PwpError> {
         if let Some(trusted_proxy_addresses) = self.trusted_proxy_addresses.as_ref() {
             if !trusted_proxy_addresses.contains(&peer_address.ip()) {
-                Err(PwpError::AccessDenied)
+                Err(PwpError::Forbidden)
             } else {
                 Ok(())
             }

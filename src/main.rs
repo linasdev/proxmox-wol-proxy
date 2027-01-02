@@ -1,3 +1,4 @@
+use crate::authentication::PwpRootAuthenticator;
 use crate::error::PwpError;
 use crate::manager::PwpManager;
 use crate::settings::PwpSettings;
@@ -18,6 +19,7 @@ use tokio::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 pub mod atomic_unsigned_second_instant;
+pub mod authentication;
 pub mod error;
 pub mod manager;
 pub mod proxmox;
@@ -31,6 +33,7 @@ mod test;
 #[derive(Clone)]
 pub struct PwpState {
     pub proxy_target_client: Client,
+    pub root_authenticator: Arc<PwpRootAuthenticator>,
     pub manager: Arc<PwpManager>,
 }
 
@@ -54,6 +57,7 @@ async fn main() -> Result<(), PwpError> {
     );
 
     let cancellation_token = CancellationToken::new();
+    let root_authenticator = PwpRootAuthenticator::new(settings.authentication.clone())?;
     let manager = PwpManager::new(settings.clone()).await?;
     let vm_shutdown_handler_join_handle = tokio::spawn({
         let manager = manager.clone();
@@ -138,6 +142,7 @@ async fn main() -> Result<(), PwpError> {
             .fallback(service::handle_request)
             .with_state(PwpState {
                 proxy_target_client,
+                root_authenticator,
                 manager,
             });
         let address = SocketAddr::from_str(

@@ -105,6 +105,42 @@ proxy-client-timeout-ms = 300000
 
 
 # =============================================================================
+# [authentication] — bearer token authentication for incoming requests
+# =============================================================================
+# Optional section. When `method` is set, the selected method's configuration
+# is validated at startup and every incoming request must pass it, otherwise
+# it is rejected with 407 Proxy Authentication Required (including the `Proxy-Authenticate: Bearer`
+# header). When `method` is unset, NO authentication is applied (the service
+# relies on binding to loopback / trusted proxies instead).
+# Be aware that the default of no `[authentication]` section therefore means
+# no protection: anyone who can reach the listener can trigger the service.
+#
+# `method` selects the authentication mode. Only `static-token` is supported
+# for now. When `static-token` is selected, `[authentication.static-token]` must be
+# present and contain a valid `hash`.
+#
+# SECURITY: store only a HASH of the token, never the token itself.
+# The hash is verified in memory at request time; the raw token is never
+# persisted. Supported format: 64-character lowercase hex string of the
+# SHA-256 hash of the token. The stored hash is checked at startup; an
+# unsupported or malformed hash is a fatal configuration error.
+# Generate one e.g. with:
+#   printf '%s' <token> | sha256sum
+#
+# This is the recommended way to protect the listener in direct mode, where
+# no reverse proxy is in front. Note this does NOT replace TLS.
+#   Default: `method` unset (authentication disabled)
+# [authentication]
+# method = "static-token"
+#
+# [authentication.static-token]
+# hash = "e3b0c442..."
+#
+# Environment overrides: PWP_AUTHENTICATION__METHOD=static-token and
+# PWP_AUTHENTICATION__STATIC_TOKEN__HASH=e3b0c442...
+
+
+# =============================================================================
 # [manager] — core scheduling / lifecycle behaviour
 # =============================================================================
 # Optional section. You may omit `[manager]` entirely — or any field inside
@@ -128,7 +164,7 @@ proxy-client-timeout-ms = 300000
 
 # --- Optional allow-list of trusted reverse-proxy IP addresses --------------
 # If set, only requests whose peer IP appears in this list are accepted; all
-# others are rejected with 403 (AccessDenied). If unset, every peer is allowed.
+# others are rejected with 403 Forbidden. If unset, every peer is allowed.
 #
 # SECURITY: The README warns that without a reverse proxy in front, anyone can
 # make this service issue arbitrary HTTP requests. Setting this list (and/or

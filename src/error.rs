@@ -1,6 +1,6 @@
 use crate::manager::active_vm::PwpActiveVm;
-use axum::http::StatusCode;
 use axum::http::header::ToStrError;
+use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use config::ConfigError;
 use log::warn;
@@ -34,6 +34,8 @@ pub enum PwpError {
     FailedToConfigureTlsClient(Arc<rustls::Error>),
     FailedToLoadRootCertificates(Arc<rustls_pki_types::pem::Error>),
     ProxmoxVmStartTimedOut(Option<PwpActiveVm>),
+    MissingAuthenticationConfiguration,
+    InvalidAuthenticationConfiguration,
     InvalidProxmoxAuthorizationHeader,
     IncompleteServerTlsDetails,
     FailedToLoadPrivateKey,
@@ -44,7 +46,10 @@ pub enum PwpError {
     DirectModeRequiresExactlyOneTarget(usize),
     ProxmoxNodeStartTimedOut,
     ProxmoxNodeBusy,
-    AccessDenied,
+    DuplicateProxyAuthorizationHeader,
+    MissingBearerToken,
+    InvalidBearerToken,
+    Forbidden,
 }
 
 impl Display for PwpError {
@@ -109,6 +114,12 @@ impl Display for PwpError {
                 write!(fmt, "Failed to load root certificates: {error}")
             }
             PwpError::ProxmoxVmStartTimedOut(_) => write!(fmt, "Proxmox VM start timed out"),
+            PwpError::MissingAuthenticationConfiguration => {
+                write!(fmt, "Missing authentication configuration")
+            }
+            PwpError::InvalidAuthenticationConfiguration => {
+                write!(fmt, "Invalid authentication configuration")
+            }
             PwpError::InvalidProxmoxAuthorizationHeader => {
                 write!(fmt, "Invalid Proxmox authorization header")
             }
@@ -130,7 +141,12 @@ impl Display for PwpError {
             }
             PwpError::ProxmoxNodeStartTimedOut => write!(fmt, "Proxmox node start timed out"),
             PwpError::ProxmoxNodeBusy => write!(fmt, "Proxmox node is busy"),
-            PwpError::AccessDenied => write!(fmt, "Access denied"),
+            PwpError::DuplicateProxyAuthorizationHeader => {
+                write!(fmt, "Duplicate authorization header")
+            }
+            PwpError::MissingBearerToken => write!(fmt, "Missing Bearer token"),
+            PwpError::InvalidBearerToken => write!(fmt, "Invalid Bearer token"),
+            PwpError::Forbidden => write!(fmt, "Forbidden"),
         }
     }
 }
@@ -157,13 +173,15 @@ impl IntoResponse for PwpError {
     fn into_response(self) -> Response {
         warn!("Sending response after error: {self}");
 
-        match self {
+        let mut response = match self {
             PwpError::DuplicateProxyTargetName(_)
             | PwpError::ConflictingSharedVmMaxIdleSecs(_)
             | PwpError::InvalidProxyTargetUrl(_)
             | PwpError::InvalidMacAddress(_)
             | PwpError::InvalidBroadcastAddress(_)
             | PwpError::MissingProxyTargetUrlHost
+            | PwpError::MissingAuthenticationConfiguration
+            | PwpError::InvalidAuthenticationConfiguration
             | PwpError::DirectModeRequiresExactlyOneTarget(_) => (
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "Server is misconfigured".to_string(),
@@ -205,13 +223,39 @@ impl IntoResponse for PwpError {
                 StatusCode::SERVICE_UNAVAILABLE,
                 "Proxmox node is busy".to_string(),
             ),
-            PwpError::AccessDenied => (StatusCode::FORBIDDEN, "Forbidden".to_string()),
+            PwpError::DuplicateProxyAuthorizationHeader => (
+                StatusCode::BAD_REQUEST,
+                "Duplicate 'Proxy-Authorization' header".to_string(),
+            ),
+            PwpError::MissingBearerToken | PwpError::InvalidBearerToken => (
+                StatusCode::PROXY_AUTHENTICATION_REQUIRED,
+                "Proxy authentication required".to_string(),
+            ),
+            PwpError::Forbidden => (StatusCode::FORBIDDEN, "Forbidden".to_string()),
             _ => (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Internal server error".to_string(),
             ),
         }
-        .into_response()
+        .into_response();
+
+        match self {
+            PwpError::MissingBearerToken => {
+                response.headers_mut().insert(
+                    header::PROXY_AUTHENTICATE,
+                    HeaderValue::from_static("Bearer"),
+                );
+            }
+            PwpError::InvalidBearerToken => {
+                response.headers_mut().insert(
+                    header::PROXY_AUTHENTICATE,
+                    HeaderValue::from_static(r#"Bearer error="invalid_token""#),
+                );
+            }
+            _ => {}
+        };
+
+        response
     }
 }
 
@@ -277,5 +321,43 @@ mod tests {
         );
 
         Ok(())
+    }
+
+    #[test]
+    fn missing_bearer_token_response_includes_proxy_authenticate_header() {
+        let response = PwpError::MissingBearerToken.into_response();
+
+        assert_that!(
+            response.status(),
+            eq(StatusCode::PROXY_AUTHENTICATION_REQUIRED)
+        );
+        assert_that!(
+            response.headers().get(header::PROXY_AUTHENTICATE),
+            some(eq(&HeaderValue::from_static("Bearer")))
+        );
+    }
+
+    #[test]
+    fn invalid_bearer_token_response_includes_proxy_authenticate_invalid_token_error() {
+        let response = PwpError::InvalidBearerToken.into_response();
+
+        assert_that!(
+            response.status(),
+            eq(StatusCode::PROXY_AUTHENTICATION_REQUIRED)
+        );
+        assert_that!(
+            response.headers().get(header::PROXY_AUTHENTICATE),
+            some(eq(&HeaderValue::from_static(
+                r#"Bearer error="invalid_token""#
+            )))
+        );
+    }
+
+    #[test]
+    fn non_auth_failure_responses_omit_proxy_authenticate_header() {
+        let response = PwpError::Forbidden.into_response();
+
+        assert_that!(response.status(), eq(StatusCode::FORBIDDEN));
+        assert_that!(response.headers().get(header::PROXY_AUTHENTICATE), none());
     }
 }
